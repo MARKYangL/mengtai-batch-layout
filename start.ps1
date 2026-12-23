@@ -3,6 +3,14 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $repoZip = 'https://codeload.github.com/MARKYangL/mengtai-batch-layout/zip/refs/heads/main'
 
+# Hide the black command window while everything is fine; it comes back only if something goes wrong.
+Add-Type -Namespace MtStart -Name Console -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+'@
+function Show-Console([bool]$visible) { [void][MtStart.Console]::ShowWindow([MtStart.Console]::GetConsoleWindow(), $(if ($visible) { 5 } else { 0 })) }
+Show-Console $false
+
 function Update-Tool {
     $localVer = ''
     $verFile = Join-Path $root 'version.txt'
@@ -61,9 +69,11 @@ $code = $LASTEXITCODE
 # A new version that fails within 20 seconds of starting is rolled back to the previous one.
 $backup = Join-Path $root '_backup'
 if ($script:Updated -and $code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 20 -and (Test-Path -LiteralPath $backup)) {
+    Show-Console $true
     Write-Host '新版本打不开，已退回上一个版本。请把上面的红字拍照发给开发者。' -ForegroundColor Yellow
     Get-ChildItem -LiteralPath $backup -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $root -Recurse -Force }
     & powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $root 'src\Main.ps1')
     $code = $LASTEXITCODE
 }
+if ($code -ne 0) { Show-Console $true; Write-Host ''; Write-Host '程序出错退出了。请把上面的红字拍照发给开发者。' -ForegroundColor Yellow }
 exit $code
