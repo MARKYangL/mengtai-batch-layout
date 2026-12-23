@@ -28,6 +28,14 @@ function Update-Tool {
         $newVer = (Get-Content -LiteralPath $newVerFile -Raw).Trim()
         if ($newVer -eq $localVer) { Write-Host "已是最新版本 $localVer"; return }
 
+        # Keep a copy of the current version, so a broken update can be rolled back.
+        $backup = Join-Path $root '_backup'
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+        New-Item -ItemType Directory -Path $backup -Force | Out-Null
+        Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.Name -ne '_backup' -and $_.Extension -ine '.bat' } |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $backup -Recurse -Force }
+        $script:Updated = $true
+
         # Replace program files. .bat files are skipped: one of them is running right now.
         Get-ChildItem -LiteralPath $src.FullName -Recurse -File | Where-Object { $_.Extension -ine '.bat' } | ForEach-Object {
             $rel = $_.FullName.Substring($src.FullName.Length).TrimStart('\')
@@ -42,8 +50,20 @@ function Update-Tool {
     }
 }
 
+$script:Updated = $false
 try { Update-Tool } catch { Write-Host "检查更新失败（$($_.Exception.Message)），使用现有版本。" -ForegroundColor Yellow }
 
 # Start the program in a fresh PowerShell so it loads the files just updated.
+$sw = [Diagnostics.Stopwatch]::StartNew()
 & powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $root 'src\Main.ps1')
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+
+# A new version that fails within 20 seconds of starting is rolled back to the previous one.
+$backup = Join-Path $root '_backup'
+if ($script:Updated -and $code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 20 -and (Test-Path -LiteralPath $backup)) {
+    Write-Host '新版本打不开，已退回上一个版本。请把上面的红字拍照发给开发者。' -ForegroundColor Yellow
+    Get-ChildItem -LiteralPath $backup -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $root -Recurse -Force }
+    & powershell -NoProfile -ExecutionPolicy Bypass -STA -File (Join-Path $root 'src\Main.ps1')
+    $code = $LASTEXITCODE
+}
+exit $code
