@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Driver.ps1')
 . (Join-Path $PSScriptRoot 'DtpNames.ps1')
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
+. (Join-Path $PSScriptRoot 'UiKit.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
@@ -17,29 +18,32 @@ $script:Running = $false
 
 $statusText = @{ ok = '正常'; warn = '有残留图片'; error = '缺 PSD'; empty = '没有 PSD'; nonumber = '无编号' }
 
-# ---------- look: plain paper and ink, color only where something needs attention ----------
-$ink = [System.Drawing.Color]::FromArgb(35, 31, 32)
-$paper = [System.Drawing.Color]::FromArgb(244, 245, 242)
-$rule = [System.Drawing.Color]::FromArgb(214, 216, 210)
-$grey = [System.Drawing.Color]::FromArgb(110, 113, 107)
-$warnInk = [System.Drawing.Color]::FromArgb(138, 106, 0)
-$errInk = [System.Drawing.Color]::FromArgb(194, 0, 95)
-$uiFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
-$numFamily = 'Microsoft YaHei UI'
-try { [void](New-Object System.Drawing.FontFamily('Bahnschrift')); $numFamily = 'Bahnschrift' } catch { }
-$numFont = New-Object System.Drawing.Font($numFamily, 10.5)
+# ---------- look: Apple-like, light grey window, white rounded panels, blue actions ----------
+$ink = [MtUi]::Text
+$paper = [MtUi]::Card
+$grey = [MtUi]::Secondary
+$rule = [MtUi]::Separator
+$warnInk = [MtUi]::Orange
+$errInk = [MtUi]::Red
+$uiFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.75)
+$boldFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.75, [System.Drawing.FontStyle]::Bold)
+$titleFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 17, [System.Drawing.FontStyle]::Bold)
+$smallFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 
 function New-FlatButton([string]$text, [bool]$primary) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Text = $text; $b.FlatStyle = 'Flat'; $b.Height = 30; $b.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $b.FlatAppearance.BorderColor = $ink; $b.FlatAppearance.BorderSize = 1
-    if ($primary) { $b.BackColor = $ink; $b.ForeColor = $paper; $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(70, 66, 67) }
-    else { $b.BackColor = $paper; $b.ForeColor = $ink; $b.FlatAppearance.MouseOverBackColor = $rule }
+    $b = New-Object MtButton
+    $b.Text = $text; $b.Primary = $primary; $b.Font = $(if ($primary) { $boldFont } else { $uiFont })
     return $b
 }
 function New-TextLink([string]$text) {
     $l = New-Object System.Windows.Forms.LinkLabel
-    $l.Text = $text; $l.AutoSize = $true; $l.LinkColor = $ink; $l.ActiveLinkColor = $grey; $l.LinkBehavior = 'HoverUnderline'
+    $l.Text = $text; $l.AutoSize = $true; $l.LinkColor = [MtUi]::Blue; $l.ActiveLinkColor = [MtUi]::BluePressed
+    $l.LinkBehavior = 'HoverUnderline'; $l.BackColor = [System.Drawing.Color]::Transparent
+    return $l
+}
+function New-Text([string]$text, $font, $color) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $text; $l.AutoSize = $true; $l.Font = $font; $l.ForeColor = $color; $l.BackColor = [System.Drawing.Color]::Transparent
     return $l
 }
 
@@ -48,103 +52,103 @@ $verFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'version.txt'
 if (Test-Path -LiteralPath $verFile) { $version = (Get-Content -LiteralPath $verFile -Raw).Trim() }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "蒙泰批量排版  $version"
-$form.Size = New-Object System.Drawing.Size(1000, 680)
-$form.MinimumSize = New-Object System.Drawing.Size(820, 520)
+$form.Text = '蒙泰批量排版'
+$form.Size = New-Object System.Drawing.Size(1040, 720)
+$form.MinimumSize = New-Object System.Drawing.Size(860, 560)
 $form.StartPosition = 'CenterScreen'
-$form.Font = $uiFont; $form.BackColor = $paper; $form.ForeColor = $ink
+$form.Font = $uiFont; $form.BackColor = [MtUi]::Bg; $form.ForeColor = $ink
+$iconPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'app.ico'
+if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon $iconPath } catch { } }
 
-# Top: folder and summary
-$lblDir = New-Object System.Windows.Forms.Label
-$lblDir.Text = '还没选组文件夹'; $lblDir.Location = '20,18'; $lblDir.AutoSize = $true
-$lblDir.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12)
-$txtDir = New-Object System.Windows.Forms.Label   # full path, small
-$txtDir.Location = '22,46'; $txtDir.Size = New-Object System.Drawing.Size(700, 18); $txtDir.ForeColor = $grey; $txtDir.Anchor = 'Top,Left,Right'
-$btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 100; $btnPick.Location = '772,16'; $btnPick.Anchor = 'Top,Right'
-$btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 70; $btnRefresh.Location = '880,16'; $btnRefresh.Anchor = 'Top,Right'
+# Header
+$lblDir = New-Text '选择一个组文件夹' $titleFont $ink; $lblDir.Location = '26,22'
+$txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
+$txtDir.Size = New-Object System.Drawing.Size(640, 20); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
+$btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '790,26'; $btnPick.Anchor = 'Top,Right'
+$btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '906,26'; $btnRefresh.Anchor = 'Top,Right'
+$lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
 
-$lblSummary = New-Object System.Windows.Forms.Label
-$lblSummary.Location = '22,74'; $lblSummary.AutoSize = $true; $lblSummary.ForeColor = $grey
-$lnkAll = New-TextLink '全选'; $lnkAll.Location = '22,100'
-$lnkNone = New-TextLink '全不选'; $lnkNone.Location = '68,100'
-$lnkUnsent = New-TextLink '只选没发过的'; $lnkUnsent.Location = '128,100'
+# List card
+$cardList = New-Object MtCard
+$cardList.Location = '20,92'; $cardList.Size = New-Object System.Drawing.Size(984, 400); $cardList.Anchor = 'Top,Bottom,Left,Right'
+$lblSummary = New-Text '' $uiFont $grey; $lblSummary.Location = '18,16'
+$lnkAll = New-TextLink '全选'; $lnkNone = New-TextLink '全不选'; $lnkUnsent = New-TextLink '只选没发过的'
+$lnkUnsent.Anchor = 'Top,Right'; $lnkNone.Anchor = 'Top,Right'; $lnkAll.Anchor = 'Top,Right'
+$lnkAll.Location = '760,16'; $lnkNone.Location = '806,16'; $lnkUnsent.Location = '866,16'
 
 $grid = New-Object System.Windows.Forms.DataGridView
-$grid.Location = '20,124'; $grid.Size = New-Object System.Drawing.Size(944, 360)
-$grid.Anchor = 'Top,Bottom,Left,Right'
+$grid.Location = '10,48'; $grid.Size = New-Object System.Drawing.Size(964, 342); $grid.Anchor = 'Top,Bottom,Left,Right'
 $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.AllowUserToResizeRows = $false
 $grid.RowHeadersVisible = $false; $grid.SelectionMode = 'FullRowSelect'; $grid.MultiSelect = $false
 $grid.BorderStyle = 'None'; $grid.BackgroundColor = $paper; $grid.GridColor = $rule
-$grid.CellBorderStyle = 'SingleHorizontal'; $grid.ColumnHeadersBorderStyle = 'None'
-$grid.EnableHeadersVisualStyles = $false; $grid.ColumnHeadersHeight = 30; $grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
+$grid.CellBorderStyle = 'None'; $grid.ColumnHeadersBorderStyle = 'None'
+$grid.EnableHeadersVisualStyles = $false; $grid.ColumnHeadersHeight = 34; $grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
 $grid.ColumnHeadersDefaultCellStyle.BackColor = $paper; $grid.ColumnHeadersDefaultCellStyle.ForeColor = $grey
-$grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $paper
+$grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $paper; $grid.ColumnHeadersDefaultCellStyle.Font = $smallFont
 $grid.DefaultCellStyle.BackColor = $paper; $grid.DefaultCellStyle.ForeColor = $ink
-$grid.DefaultCellStyle.SelectionBackColor = $rule; $grid.DefaultCellStyle.SelectionForeColor = $ink
-$grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(4, 0, 4, 0)
-$grid.RowTemplate.Height = 32
+$grid.DefaultCellStyle.SelectionBackColor = [MtUi]::Selected; $grid.DefaultCellStyle.SelectionForeColor = $ink
+$grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(6, 0, 6, 0)
+$grid.AlternatingRowsDefaultCellStyle.BackColor = [MtUi]::RowAlt
+$grid.RowTemplate.Height = 36
 $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-$colCheck.Name = 'pick'; $colCheck.HeaderText = ''; $colCheck.Width = 36; $colCheck.FlatStyle = 'Flat'
+$colCheck.Name = 'pick'; $colCheck.HeaderText = ''; $colCheck.Width = 44
 [void]$grid.Columns.Add($colCheck)
-foreach ($c in @(@('num', '编号', 60), @('name', '文件夹', 360), @('psd', 'PSD', 60), @('left', '残留图片', 76), @('miss', '缺 PSD', 64), @('state', '状态', 100), @('result', '结果', 220))) {
+foreach ($c in @(@('num', '编号', 64), @('name', '文件夹', 360), @('psd', 'PSD', 64), @('left', '残留图片', 80), @('miss', '缺 PSD', 70), @('state', '状态', 100), @('result', '结果', 200))) {
     $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $true; $col.SortMode = 'NotSortable'
     [void]$grid.Columns.Add($col)
 }
-foreach ($n in @('num', 'psd', 'left', 'miss')) { $grid.Columns[$n].DefaultCellStyle.Font = $numFont }
-foreach ($n in @('psd', 'left', 'miss')) { $grid.Columns[$n].DefaultCellStyle.Alignment = 'MiddleRight' }
+foreach ($n in @('psd', 'left', 'miss')) { $grid.Columns[$n].DefaultCellStyle.Alignment = 'MiddleRight'; $grid.Columns[$n].HeaderCell.Style.Alignment = 'MiddleRight' }
+$grid.Columns['num'].DefaultCellStyle.Font = $boldFont
 $grid.Columns['result'].AutoSizeMode = 'Fill'
+[MtUi]::UseRoundChecks($grid, 0)
 
-# Bottom: name, options, progress, actions
-$lblName = New-Object System.Windows.Forms.Label
-$lblName.Text = '文档名'; $lblName.Location = '20,503'; $lblName.AutoSize = $true; $lblName.ForeColor = $grey; $lblName.Anchor = 'Bottom,Left'
+$lblEmpty = New-Text '点右上角"选择文件夹"，选一个组文件夹（比如 12.23\八组）' $uiFont $grey
+$lblEmpty.AutoSize = $false; $lblEmpty.TextAlign = 'MiddleCenter'; $lblEmpty.BackColor = $paper
+$lblEmpty.Location = '10,48'; $lblEmpty.Size = New-Object System.Drawing.Size(964, 342); $lblEmpty.Anchor = 'Top,Bottom,Left,Right'
+$cardList.Controls.AddRange(@($lblEmpty, $lblSummary, $lnkAll, $lnkNone, $lnkUnsent, $grid))
+$lblEmpty.BringToFront()
+
+# Bottom card: name, options, progress, actions
+$cardRun = New-Object MtCard
+$cardRun.Location = '20,504'; $cardRun.Size = New-Object System.Drawing.Size(984, 160); $cardRun.Anchor = 'Bottom,Left,Right'
+$lblName = New-Text '文档名' $uiFont $grey; $lblName.Location = '18,22'
 $txtName = New-Object System.Windows.Forms.TextBox
-$txtName.Location = '72,500'; $txtName.Width = 260; $txtName.BorderStyle = 'FixedSingle'; $txtName.BackColor = $paper; $txtName.Anchor = 'Bottom,Left'
-$btnCopy = New-TextLink '复制'; $btnCopy.Location = '340,503'; $btnCopy.Anchor = 'Bottom,Left'
-
-$chkTpf = New-Object System.Windows.Forms.CheckBox
-$chkTpf.Text = '完成后存排版文件 .tpf'; $chkTpf.Checked = $true; $chkTpf.FlatStyle = 'Flat'
-$chkTpf.Location = '20,534'; $chkTpf.AutoSize = $true; $chkTpf.Anchor = 'Bottom,Left'
-$chkPrn = New-Object System.Windows.Forms.CheckBox
-$chkPrn.Text = '完成后生成打印文件 .prn'; $chkPrn.Checked = $true; $chkPrn.FlatStyle = 'Flat'
-$chkPrn.Location = '220,534'; $chkPrn.AutoSize = $true; $chkPrn.Anchor = 'Bottom,Left'
-$lblMethod = New-Object System.Windows.Forms.Label
-$lblMethod.Text = '放文件'; $lblMethod.Location = '440,536'; $lblMethod.AutoSize = $true; $lblMethod.ForeColor = $grey; $lblMethod.Anchor = 'Bottom,Left'
+$txtName.Location = '80,19'; $txtName.Width = 300; $txtName.BorderStyle = 'FixedSingle'; $txtName.Font = $boldFont
+$btnCopy = New-TextLink '复制'; $btnCopy.Location = '390,22'
+$lblMethod = New-Text '放文件' $uiFont $grey; $lblMethod.Location = '470,22'
 $cmbMethod = New-Object System.Windows.Forms.ComboBox
-$cmbMethod.DropDownStyle = 'DropDownList'; $cmbMethod.FlatStyle = 'Flat'; $cmbMethod.Location = '490,532'; $cmbMethod.Width = 150; $cmbMethod.Anchor = 'Bottom,Left'
+$cmbMethod.DropDownStyle = 'DropDownList'; $cmbMethod.FlatStyle = 'Flat'; $cmbMethod.Location = '524,18'; $cmbMethod.Width = 150
 [void]$cmbMethod.Items.AddRange(@('拖放文件夹', '逐个用"+"添加'))
 $cmbMethod.SelectedIndex = 0
 
-$progress = New-Object System.Windows.Forms.Panel   # 2px line that fills during a run
-$progress.Location = '20,570'; $progress.Size = New-Object System.Drawing.Size(944, 2); $progress.BackColor = $rule; $progress.Anchor = 'Bottom,Left,Right'
-$progressFill = New-Object System.Windows.Forms.Panel
-$progressFill.Location = '0,0'; $progressFill.Size = New-Object System.Drawing.Size(0, 2); $progressFill.BackColor = $ink
-$progress.Controls.Add($progressFill)
+$chkTpf = New-Object MtSwitch; $chkTpf.Text = '完成后存排版文件 .tpf'; $chkTpf.Checked = $true
+$chkTpf.Location = '18,58'; $chkTpf.Width = 220; $chkTpf.BackColor = $paper
+$chkPrn = New-Object MtSwitch; $chkPrn.Text = '完成后生成打印文件 .prn'; $chkPrn.Checked = $true
+$chkPrn.Location = '250,58'; $chkPrn.Width = 240; $chkPrn.BackColor = $paper
 
-$lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Location = '20,580'; $lblStatus.Size = New-Object System.Drawing.Size(720, 52); $lblStatus.ForeColor = $grey; $lblStatus.Anchor = 'Bottom,Left,Right'
-$lblStatus.Text = '开始前：蒙泰主窗口点右上角小叉关掉旧文档，排版列表清空。运行时别动鼠标键盘，按 Esc 停止。双击一行看具体文件名。'
+$progress = New-Object MtProgress
+$progress.Location = '18,102'; $progress.Width = 650; $progress.Anchor = 'Bottom,Left,Right'
+$lblStatus = New-Text '' $smallFont $grey; $lblStatus.AutoSize = $false
+$lblStatus.Location = '18,114'; $lblStatus.Size = New-Object System.Drawing.Size(650, 40); $lblStatus.Anchor = 'Bottom,Left,Right'
+$lblStatus.Text = '开始前：在蒙泰主窗口点右上角小叉关掉旧文档，把排版列表清空。运行时别动鼠标键盘，按 Esc 停止。双击一行可以看具体文件名。'
 
-$btnStop = New-FlatButton '停止' $false; $btnStop.Width = 80; $btnStop.Location = '772,586'; $btnStop.Anchor = 'Bottom,Right'; $btnStop.Enabled = $false
-$btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 110; $btnStart.Location = '856,586'; $btnStart.Anchor = 'Bottom,Right'
+$btnStop = New-FlatButton '停止' $false; $btnStop.Width = 88; $btnStop.Height = 36; $btnStop.Location = '726,100'; $btnStop.Anchor = 'Bottom,Right'; $btnStop.Enabled = $false
+$btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 140; $btnStart.Height = 36; $btnStart.Location = '824,100'; $btnStart.Anchor = 'Bottom,Right'
+$cardRun.Controls.AddRange(@($lblName, $txtName, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $lblSummary, $lnkAll, $lnkNone, $lnkUnsent, $grid, $lblName, $txtName, $btnCopy, $chkTpf, $chkPrn, $lblMethod, $cmbMethod, $progress, $lblStatus, $btnStop, $btnStart))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $lblVer, $cardList, $cardRun))
 
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
 $mini.FormBorderStyle = 'FixedToolWindow'; $mini.Text = '蒙泰批量排版'; $mini.TopMost = $true; $mini.ShowInTaskbar = $false
-$mini.StartPosition = 'Manual'; $mini.ClientSize = New-Object System.Drawing.Size(420, 92)
+$mini.StartPosition = 'Manual'; $mini.ClientSize = New-Object System.Drawing.Size(440, 104)
 $mini.BackColor = $paper; $mini.ForeColor = $ink; $mini.Font = $uiFont
-$miniText = New-Object System.Windows.Forms.Label
-$miniText.Location = '14,12'; $miniText.Size = New-Object System.Drawing.Size(392, 22); $miniText.AutoEllipsis = $true
-$miniBar = New-Object System.Windows.Forms.Panel
-$miniBar.Location = '14,40'; $miniBar.Size = New-Object System.Drawing.Size(392, 2); $miniBar.BackColor = $rule
-$miniFill = New-Object System.Windows.Forms.Panel
-$miniFill.Location = '0,0'; $miniFill.Size = New-Object System.Drawing.Size(0, 2); $miniFill.BackColor = $ink
-$miniBar.Controls.Add($miniFill)
-$miniHint = New-Object System.Windows.Forms.Label
-$miniHint.Text = '别动鼠标键盘，按 Esc 停止'; $miniHint.Location = '14,56'; $miniHint.AutoSize = $true; $miniHint.ForeColor = $grey
-$miniStop = New-FlatButton '停止' $false; $miniStop.Width = 70; $miniStop.Location = '336,52'
+$miniText = New-Text '' $boldFont $ink; $miniText.AutoSize = $false; $miniText.AutoEllipsis = $true
+$miniText.Location = '16,14'; $miniText.Size = New-Object System.Drawing.Size(408, 22)
+$miniBar = New-Object MtProgress; $miniBar.Location = '16,44'; $miniBar.Width = 408
+$miniHint = New-Text '运行中别动鼠标键盘，按 Esc 也能停止' $smallFont $grey; $miniHint.Location = '16,68'
+$miniStop = New-FlatButton '停止' $false; $miniStop.Width = 76; $miniStop.Location = '348,62'
 $miniStop.Add_Click({ $script:StopRequested = $true; $miniText.Text = '正在停止…' })
 $mini.Controls.AddRange(@($miniText, $miniBar, $miniHint, $miniStop))
 
@@ -171,14 +175,15 @@ function Show-Mini {
 
 function Set-Progress([int]$done, [int]$total, [string]$text) {
     $frac = 0.0; if ($total -gt 0) { $frac = $done / $total }
-    $progressFill.Width = [int]($progress.Width * $frac)
-    $miniFill.Width = [int]($miniBar.Width * $frac)
+    $progress.Value = $frac
+    $miniBar.Value = $frac
     if ($text) { $lblStatus.Text = $text; $lblStatus.ForeColor = $ink; $miniText.Text = $text }
     [System.Windows.Forms.Application]::DoEvents()
 }
 
 function Update-Summary {
     $all = @($grid.Rows)
+    $lblEmpty.Visible = ($all.Count -eq 0)
     $checked = @($all | Where-Object { $_.Cells['pick'].Value -eq $true })
     $psd = 0; foreach ($r in $checked) { $psd += $r.Tag.PsdCount }
     $issues = @($all | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' }).Count
@@ -234,7 +239,7 @@ function Add-SentLog([string]$path) {
 
 function Import-GroupFolder([string]$dir) {
     $script:GroupDir = $dir
-    $lblDir.Text = (Split-Path -Leaf (Split-Path -Parent $dir)) + ' / ' + (Split-Path -Leaf $dir)
+    $lblDir.Text = (Split-Path -Leaf $dir) + '  ' + (Split-Path -Leaf (Split-Path -Parent $dir))
     $txtDir.Text = $dir
     $script:Folders = Get-GofoFolders $dir
     $grid.Rows.Clear()
