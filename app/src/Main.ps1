@@ -64,7 +64,7 @@ $iconPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'app.ico'
 if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon $iconPath } catch { } }
 
 # Header
-$lblDir = New-Text '选择一个组文件夹' $titleFont $ink; $lblDir.Location = '26,22'
+$lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,22'
 $txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
 $txtDir.Size = New-Object System.Drawing.Size(640, 20); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
 $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '790,26'; $btnPick.Anchor = 'Top,Right'
@@ -106,39 +106,43 @@ $grid.Columns['num'].DefaultCellStyle.Font = $boldFont
 $grid.Columns['result'].AutoSizeMode = 'Fill'
 [MtUi]::UseRoundChecks($grid, 0)
 
-$lblEmpty = New-Text '点右上角"选择文件夹"，选一个组文件夹（比如 12.23\八组）' $uiFont $grey
-$lblEmpty.AutoSize = $false; $lblEmpty.TextAlign = 'MiddleCenter'; $lblEmpty.BackColor = $paper
-$lblEmpty.Location = '10,48'; $lblEmpty.Size = New-Object System.Drawing.Size(964, 342); $lblEmpty.Anchor = 'Top,Bottom,Left,Right'
+# Empty state: one clear action in the middle of the list
+$lblEmpty = New-Object System.Windows.Forms.Panel
+$lblEmpty.BackColor = $paper; $lblEmpty.Location = '10,48'; $lblEmpty.Size = New-Object System.Drawing.Size(964, 342); $lblEmpty.Anchor = 'Top,Bottom,Left,Right'
+$btnEmptyPick = New-FlatButton '选择组文件夹' $true; $btnEmptyPick.Size = New-Object System.Drawing.Size(180, 40); $btnEmptyPick.Location = '392,130'; $btnEmptyPick.Anchor = 'None'
+$lblEmptyHint = New-Text '比如 桌面\百度网盘\12.23\八组' $smallFont $grey; $lblEmptyHint.AutoSize = $false; $lblEmptyHint.TextAlign = 'MiddleCenter'
+$lblEmptyHint.Size = New-Object System.Drawing.Size(400, 22); $lblEmptyHint.Location = '282,180'; $lblEmptyHint.Anchor = 'None'
+$lblEmpty.Controls.AddRange(@($btnEmptyPick, $lblEmptyHint))
 $cardList.Controls.AddRange(@($lblEmpty, $lblSummary, $lnkAll, $lnkNone, $lnkUnsent, $grid))
 $lblEmpty.BringToFront()
 
 # Bottom card: name, options, progress, actions
 $cardRun = New-Object MtCard
 $cardRun.Location = '20,504'; $cardRun.Size = New-Object System.Drawing.Size(984, 160); $cardRun.Anchor = 'Bottom,Left,Right'
-$lblName = New-Text '文档名' $uiFont $grey; $lblName.Location = '18,22'
-$txtName = New-Object System.Windows.Forms.TextBox
-$txtName.Location = '80,19'; $txtName.Width = 300; $txtName.BorderStyle = 'FixedSingle'; $txtName.Font = $boldFont
-$btnCopy = New-TextLink '复制'; $btnCopy.Location = '390,22'
-$lblMethod = New-Text '放文件' $uiFont $grey; $lblMethod.Location = '470,22'
-$cmbMethod = New-Object System.Windows.Forms.ComboBox
-$cmbMethod.DropDownStyle = 'DropDownList'; $cmbMethod.FlatStyle = 'Flat'; $cmbMethod.Location = '524,18'; $cmbMethod.Width = 150
-[void]$cmbMethod.Items.AddRange(@('拖放文件夹', '逐个用"+"添加'))
-$cmbMethod.SelectedIndex = 0
+$lblName = New-Text '文档名' $uiFont $grey; $lblName.Location = '18,24'
+$nameField = New-Object MtField
+$nameField.Location = '76,16'; $nameField.Width = 320
+$txtName = $nameField.Box; $txtName.Font = $boldFont; $txtName.ForeColor = $ink
+$btnCopy = New-TextLink '复制'; $btnCopy.Location = '406,24'
+$lblMethod = New-Text '放文件' $uiFont $grey; $lblMethod.Location = '480,24'
+$cmbMethod = New-Object MtSegment
+$cmbMethod.Items = [string[]]@('拖放文件夹', '逐个添加'); $cmbMethod.Font = $uiFont
+$cmbMethod.Location = '536,17'; $cmbMethod.Width = 210
 
 $chkTpf = New-Object MtSwitch; $chkTpf.Text = '完成后存排版文件 .tpf'; $chkTpf.Checked = $true
-$chkTpf.Location = '18,58'; $chkTpf.Width = 220; $chkTpf.BackColor = $paper
+$chkTpf.Location = '18,62'; $chkTpf.Width = 220; $chkTpf.BackColor = $paper
 $chkPrn = New-Object MtSwitch; $chkPrn.Text = '完成后生成打印文件 .prn'; $chkPrn.Checked = $true
-$chkPrn.Location = '250,58'; $chkPrn.Width = 240; $chkPrn.BackColor = $paper
+$chkPrn.Location = '250,62'; $chkPrn.Width = 240; $chkPrn.BackColor = $paper
 
 $progress = New-Object MtProgress
-$progress.Location = '18,102'; $progress.Width = 650; $progress.Anchor = 'Bottom,Left,Right'
+$progress.Location = '18,106'; $progress.Width = 650; $progress.Anchor = 'Bottom,Left,Right'; $progress.Visible = $false
 $lblStatus = New-Text '' $smallFont $grey; $lblStatus.AutoSize = $false
-$lblStatus.Location = '18,114'; $lblStatus.Size = New-Object System.Drawing.Size(650, 40); $lblStatus.Anchor = 'Bottom,Left,Right'
-$lblStatus.Text = '开始前：在蒙泰主窗口点右上角小叉关掉旧文档，把排版列表清空。运行时别动鼠标键盘，按 Esc 停止。双击一行可以看具体文件名。'
+$lblStatus.Location = '18,118'; $lblStatus.Size = New-Object System.Drawing.Size(650, 36); $lblStatus.Anchor = 'Bottom,Left,Right'
+$lblStatus.Text = '开始前：关掉蒙泰里的旧文档，清空排版列表。'
 
-$btnStop = New-FlatButton '停止' $false; $btnStop.Width = 88; $btnStop.Height = 36; $btnStop.Location = '726,100'; $btnStop.Anchor = 'Bottom,Right'; $btnStop.Enabled = $false
-$btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 140; $btnStart.Height = 36; $btnStart.Location = '824,100'; $btnStart.Anchor = 'Bottom,Right'
-$cardRun.Controls.AddRange(@($lblName, $txtName, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
+$btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stopping is done from the small run window
+$btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
+$cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
 $form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $lblVer, $cardList, $cardRun))
 
@@ -178,6 +182,7 @@ function Show-Mini {
 
 function Set-Progress([int]$done, [int]$total, [string]$text) {
     $frac = 0.0; if ($total -gt 0) { $frac = $done / $total }
+    $progress.Visible = $true
     $progress.Value = $frac
     $miniBar.Value = $frac
     if ($text) { $lblStatus.Text = $text; $lblStatus.ForeColor = $ink; $miniText.Text = $text }
@@ -461,6 +466,7 @@ $btnPick.Add_Click({
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
 $btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir } })
+$btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })
 function Select-Rows([scriptblock]$want) {
     if ($script:Running) { return }

@@ -1,4 +1,4 @@
-# Apple-like controls for WinForms: rounded buttons, switches, rounded panels, a progress bar, and a
+﻿# Apple-like controls for WinForms: rounded buttons, switches, rounded panels, a progress bar, and a
 # rounded check box in grid cells. Dot-source this file before building the window.
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -11,7 +11,7 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 public static class MtUi {
-    public static readonly Color Bg = Color.FromArgb(245, 245, 247);
+    public static readonly Color Bg = Color.FromArgb(236, 236, 240);
     public static readonly Color Card = Color.White;
     public static readonly Color Text = Color.FromArgb(29, 29, 31);
     public static readonly Color Secondary = Color.FromArgb(134, 134, 139);
@@ -131,7 +131,7 @@ public class MtCard : Panel {
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
         using (var path = MtUi.Round(r, Radius)) {
             using (var b = new SolidBrush(MtUi.Card)) g.FillPath(b, path);
-            using (var p = new Pen(MtUi.Separator, 1f)) g.DrawPath(p, path);
+            using (var p = new Pen(Color.FromArgb(214, 214, 220), 1f)) g.DrawPath(p, path);
         }
     }
 }
@@ -152,6 +152,71 @@ public class MtProgress : Control {
         if (v > 0) {
             var f = new RectangleF(0, 0, Math.Max(Height, (float)((Width - 1) * v)), Height - 1);
             using (var path = MtUi.Round(f, Height / 2f)) using (var b = new SolidBrush(MtUi.Blue)) g.FillPath(b, path);
+        }
+    }
+}
+// Rounded box around a borderless TextBox. Use .Box for the text.
+public class MtField : Panel {
+    public TextBox Box = new TextBox();
+    bool focused;
+    public MtField() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Height = 34; BackColor = Color.White;
+        Box.BorderStyle = BorderStyle.None; Box.BackColor = Color.White;
+        Box.GotFocus += (s, e) => { focused = true; Invalidate(); };
+        Box.LostFocus += (s, e) => { focused = false; Invalidate(); };
+        Controls.Add(Box);
+    }
+    protected override void OnLayout(LayoutEventArgs e) {
+        base.OnLayout(e);
+        Box.Location = new Point(10, (Height - Box.Height) / 2);
+        Box.Width = Width - 20;
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent != null ? Parent.BackColor : Color.White);
+        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var path = MtUi.Round(r, 8)) {
+            using (var b = new SolidBrush(Color.White)) g.FillPath(b, path);
+            using (var p = new Pen(focused ? MtUi.Blue : Color.FromArgb(209, 209, 214), focused ? 1.6f : 1f)) g.DrawPath(p, path);
+        }
+    }
+}
+
+// Two or more options side by side, one selected (like the macOS segmented control).
+public class MtSegment : Control {
+    public string[] Items = new string[0];
+    int sel;
+    public event EventHandler SelectedIndexChanged;
+    public int SelectedIndex {
+        get { return sel; }
+        set { if (value != sel) { sel = value; Invalidate(); if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty); } }
+    }
+    public MtSegment() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Height = 32; Cursor = Cursors.Hand;
+    }
+    protected override void OnMouseClick(MouseEventArgs e) {
+        if (Items.Length > 0) SelectedIndex = Math.Min(Items.Length - 1, Math.Max(0, e.X * Items.Length / Math.Max(1, Width)));
+        base.OnMouseClick(e);
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent != null ? Parent.BackColor : Color.White);
+        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var path = MtUi.Round(r, 8)) using (var b = new SolidBrush(Color.FromArgb(232, 232, 237))) g.FillPath(b, path);
+        if (Items.Length == 0) return;
+        float w = (Width - 4f) / Items.Length;
+        for (int i = 0; i < Items.Length; i++) {
+            var cell = new RectangleF(2 + i * w, 2, w, Height - 4.5f);
+            if (i == sel) {
+                using (var path = MtUi.Round(cell, 6)) {
+                    using (var b = new SolidBrush(Color.White)) g.FillPath(b, path);
+                    using (var p = new Pen(Color.FromArgb(30, 0, 0, 0), 0.8f)) g.DrawPath(p, path);
+                }
+            }
+            TextRenderer.DrawText(g, Items[i], Font, Rectangle.Round(cell), i == sel ? MtUi.Text : MtUi.Secondary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
     }
 }
