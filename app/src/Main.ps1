@@ -1,5 +1,8 @@
-﻿# 蒙泰批量排版：界面和主流程。用 批量排版.bat 启动（需要 STA）。
+﻿# 蒙泰批量排版：界面和主流程。由 app\start.ps1 启动（需要 STA）。
 $ErrorActionPreference = 'Stop'
+# Own taskbar button with our icon (otherwise Windows groups the window under PowerShell).
+Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);'
+[void][MtApp.Shell]::SetCurrentProcessExplicitAppUserModelID('MARKYangL.MengtaiBatchLayout')
 . (Join-Path $PSScriptRoot 'Win32.ps1')
 . (Join-Path $PSScriptRoot 'Ocr.ps1')
 . (Join-Path $PSScriptRoot 'DragDrop.ps1')
