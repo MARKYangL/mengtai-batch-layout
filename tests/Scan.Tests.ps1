@@ -1,0 +1,124 @@
+﻿. (Join-Path $PSScriptRoot '..\src\Scan.ps1')
+
+function New-TestFiles([string]$dir, [string[]]$names) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    foreach ($n in $names) { New-Item -ItemType File -Path (Join-Path $dir $n) -Force | Out-Null }
+}
+
+Describe 'Get-GofoFolders' {
+    It 'counts psd case-insensitively' {
+        $g = Join-Path $TestDrive 'g1'
+        New-TestFiles (Join-Path $g 'GOFO-18，八组') @('a.psd', 'b.PSD')
+        $r = @(Get-GofoFolders $g)
+        $r[0].PsdCount | Should Be 2
+        $r[0].Status | Should Be 'ok'
+    }
+    It 'png with same-name psd is Leftover' {
+        $g = Join-Path $TestDrive 'g2'
+        New-TestFiles (Join-Path $g 'GOFO-28，x') @('x.png', 'x.psd')
+        $r = @(Get-GofoFolders $g)
+        ($r[0].Leftover -join '|') | Should Be 'x.png'
+        $r[0].Status | Should Be 'warn'
+    }
+    It 'png without psd is MissingPsd' {
+        $g = Join-Path $TestDrive 'g3'
+        New-TestFiles (Join-Path $g 'GOFO-38，x') @('y.jpg', 'z.psd')
+        $r = @(Get-GofoFolders $g)
+        ($r[0].MissingPsd -join '|') | Should Be 'y.jpg'
+        $r[0].Status | Should Be 'error'
+    }
+    It 'left/right psd with leftover png' {
+        $g = Join-Path $TestDrive 'g4'
+        New-TestFiles (Join-Path $g 'GOFO-48，x') @('1_左.png', '1_左.psd', '1_右.psd')
+        $r = @(Get-GofoFolders $g)
+        $r[0].PsdCount | Should Be 2
+        ($r[0].Leftover -join '|') | Should Be '1_左.png'
+        $r[0].Status | Should Be 'warn'
+    }
+    It 'zero psd is empty' {
+        $g = Join-Path $TestDrive 'g5'
+        New-Item -ItemType Directory -Path (Join-Path $g 'GOFO-58，x') -Force | Out-Null
+        $r = @(Get-GofoFolders $g)
+        $r[0].PsdCount | Should Be 0
+        $r[0].Status | Should Be 'empty'
+    }
+    It 'folder without GOFO number' {
+        $g = Join-Path $TestDrive 'g6'
+        New-TestFiles (Join-Path $g '八组补单') @('a.psd')
+        $r = @(Get-GofoFolders $g)
+        ($null -eq $r[0].Number) | Should Be $true
+        $r[0].Status | Should Be 'nonumber'
+    }
+    It 'other letter prefixes such as CBS count as numbered' {
+        $g = Join-Path $TestDrive 'g10'
+        foreach ($n in @('CBS-2，大组1001', 'CBS-10，大组1001', 'CBS-1，大组1001')) { New-TestFiles (Join-Path $g $n) @('a.psd') }
+        $r = @(Get-GofoFolders $g)
+        ($r | ForEach-Object { $_.Number }) -join '|' | Should Be '1|2|10'
+        $r[0].Status | Should Be 'ok'
+    }
+    It 'prefix with a Chinese part such as GOFO-丙-10, sorted by number' {
+        $g = Join-Path $TestDrive 'g11'
+        foreach ($n in @('GOFO-丙-10，促销混款单正-820793', 'GOFO-丙-8，混款单正-924835', 'GOFO-丙-9，混款单正-964810')) { New-TestFiles (Join-Path $g $n) @('a.psd') }
+        $r = @(Get-GofoFolders $g)
+        ($r | ForEach-Object { $_.Number }) -join '|' | Should Be '8|9|10'
+    }
+    It 'number after the comma is not the folder number' {
+        $g = Join-Path $TestDrive 'g12'
+        New-TestFiles (Join-Path $g '八组补单，多件-3') @('a.psd')
+        $r = @(Get-GofoFolders $g)
+        ($null -eq $r[0].Number) | Should Be $true
+    }
+    It 'sorts by number, no-number last' {
+        $g = Join-Path $TestDrive 'g7'
+        foreach ($n in @('GOFO-48，a', '补单', 'GOFO-18，b', 'GOFO-8，c')) { New-TestFiles (Join-Path $g $n) @('a.psd') }
+        $r = @(Get-GofoFolders $g)
+        ($r | ForEach-Object { $_.Name }) -join '|' | Should Be 'GOFO-8，c|GOFO-18，b|GOFO-48，a|补单'
+    }
+    It 'ignores files in subfolders' {
+        $g = Join-Path $TestDrive 'g8'
+        New-TestFiles (Join-Path $g 'GOFO-18，x') @('a.psd')
+        New-TestFiles (Join-Path $g 'GOFO-18，x\sub') @('c.psd')
+        $r = @(Get-GofoFolders $g)
+        $r[0].PsdCount | Should Be 1
+    }
+    It 'PsdFiles are full paths sorted by name' {
+        $g = Join-Path $TestDrive 'g9'
+        $f = Join-Path $g 'GOFO-18，x'
+        New-TestFiles $f @('b.psd', 'a.psd')
+        $r = @(Get-GofoFolders $g)
+        ($r[0].PsdFiles -join '|') | Should Be ((Join-Path $f 'a.psd') + '|' + (Join-Path $f 'b.psd'))
+    }
+}
+
+Describe 'Get-RangeText' {
+    $all = @(18, 28, 38, 48, 58, 68, 78)
+    It 'all selected' { Get-RangeText $all $all | Should Be '18-78' }
+    It 'gap splits into segments' { Get-RangeText $all @(18, 28, 58, 68, 78) | Should Be '18-28、58-78' }
+    It 'single folder has no dash' { Get-RangeText $all @(67) | Should Be '67' }
+    It 'single in the list' { Get-RangeText $all @(28) | Should Be '28' }
+    It 'two apart' { Get-RangeText $all @(18, 38) | Should Be '18、38' }
+    It 'unsorted selection' { Get-RangeText $all @(48, 38) | Should Be '38-48' }
+}
+
+Describe 'Get-NextSequence' {
+    It 'one more than the highest leading number' {
+        Get-NextSequence @('1 九组-十组 19-50.prn', '1 九组-十组 19-50.tpf', '3 七组 67.tpf', '4 七组 77.~tp', '4 七组 77.prn') | Should Be 5
+    }
+    It 'empty folder starts at 1' { Get-NextSequence @() | Should Be 1 }
+    It 'ignores names without a leading number' { Get-NextSequence @('abc.prn', '2 八组 18.tpf') | Should Be 3 }
+}
+
+Describe 'Get-SuggestedName' {
+    It 'sequence, group, ranges' { Get-SuggestedName 5 '八组' '18-28、58-78' | Should Be '5 八组 18-28、58-78' }
+}
+
+Describe 'Get-SkippedNumbers' {
+    It 'gaps between first and last only' {
+        $all = @(18, 28, 38, 48, 58) | ForEach-Object { [PSCustomObject]@{ Number = $_ } }
+        (@(Get-SkippedNumbers $all @(18, 28, 48)) -join '|') | Should Be '38'
+    }
+    It 'nothing skipped' {
+        $all = @(18, 28) | ForEach-Object { [PSCustomObject]@{ Number = $_ } }
+        @(Get-SkippedNumbers $all @(18, 28)).Count | Should Be 0
+    }
+}
