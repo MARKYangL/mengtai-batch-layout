@@ -78,7 +78,14 @@ Describe '对照文件夹' {
     }
     It '列表里同样的单有两个文件夹：前一个照勾，后一个标出来不勾' {
         New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @((Pic 1), (Pic 2))); [void](Add-Order 'GOFO-18，八组-222222' $early @((Pic 1), (Pic 2)))
-        $s = Look; $s[0].Kind | Should Be 'none'; $s[1].Kind | Should Be 'twin'; $s[1].Text | Should Be '和「GOFO-18，八组-111111」是同样的单'
+        $s = Look; $s[0].Kind | Should Be 'none'; $s[1].Kind | Should Be 'twin'; $s[1].Text | Should Be '重复，和「GOFO-18，八组-111111」一样'
+    }
+    foreach ($c in @(@('一起打包的：前一个排完以后，后一个还是不勾', $early, 'twin'), @('排完以后又重新打包的（图可能改过）：勾着，开始前问', $late, 'again'))) {
+        It $c[0] {
+            New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @((Pic 1), (Pic 2))); [void](Add-Order 'GOFO-18，八组-222222' $c[1] @((Pic 1), (Pic 2)))
+            Save-Tpf '12.26/1.tpf' $saved @("C:\q\GOFO-18，八组-111111\$(Pic 1)", "C:\q\GOFO-18，八组-111111\$(Pic 2)")
+            $s = Look; $s[0].Kind | Should Be 'done'; $s[1].Kind | Should Be $c[2]
+        }
     }
     It '前一个缺 PSD 排不了：后一个照勾' {
         New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @((Pic 1)) 'error'); [void](Add-Order 'GOFO-18，八组-222222' $early @((Pic 1)))

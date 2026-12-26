@@ -7,7 +7,7 @@
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc') {
+foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc') {
     $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -153,8 +153,8 @@ Describe '整批：开始前对照已经排过的' {
         Start-TestBatch @{} @('Yes') 2 $part | Should Be "$one $two $save"
     }
     It '同样的单打包了两次：两个都勾才问，只勾一个不问' {
-        Start-TestBatch @{} @('No') 2 @{ 2 = @('twin', '和「GOFO-1」是同样的单', 'C:/x/1') } | Should Be "$one $save"
-        Start-TestBatch @{} @() 2 @{ 2 = @('twin', '和「GOFO-9」是同样的单', 'C:/x/9') } | Should Be "$one $two $save"
+        Start-TestBatch @{} @('No') 2 @{ 2 = @('twin', '重复，和「GOFO-1」一样', 'C:/x/1') } | Should Be "$one $save"
+        Start-TestBatch @{} @() 2 @{ 2 = @('twin', '重复，和「GOFO-9」一样', 'C:/x/9') } | Should Be "$one $two $save"
     }
     It '有排版文件读不出来：先说，再由人决定' {
         Start-TestBatch @{} @('No') 2 @{} 'C:/x/坏.tpf' | Should Be ''
@@ -168,6 +168,14 @@ Describe '接着排时文档名包括已经在文档里的' {
     BeforeEach { $script:GroupDir = 'C:/x/八组'; $script:OpenDoc = $null; $script:Doc = 'untitled.tpf'; Save-OpenDoc $rows }
     It '文档还开着：算进去' { (Get-OpenDocNumbers) -join ',' | Should Be '18,28' }
     It '再停一次：接着累加' { Save-OpenDoc @(@{ Tag = @{ Number = 38 } }); (Get-OpenDocNumbers) -join ',' | Should Be '18,28,38' }
+    It '关掉工具再打开：还记得' {
+        function Write-DataFile([string]$name, [string]$text) { [IO.File]::WriteAllText((Join-Path $script:DataDir $name), $text) }
+        $script:DataDir = Join-Path $TestDrive 'data'; New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+        Save-OpenDoc @(@{ Tag = @{ Number = 38 } }); $script:OpenDoc = $null; Read-OpenDoc
+        (Get-OpenDocNumbers) -join ',' | Should Be '18,28,38'
+        $script:OpenDoc = $null; [IO.File]::SetLastWriteTime((Join-Path $script:DataDir 'open_doc.json'), (Get-Date).AddHours(-13)); Read-OpenDoc
+        $script:OpenDoc | Should Be $null
+    }
     It '文档关了：不算' { $script:Doc = ''; @(Get-OpenDocNumbers).Count | Should Be 0 }
     It '自己存成别的名字了：不算' { $script:Doc = '1 八组 18-28.tpf'; @(Get-OpenDocNumbers).Count | Should Be 0 }
     It '换了一个组：不算' { $script:GroupDir = 'C:/x/九组'; @(Get-OpenDocNumbers).Count | Should Be 0 }

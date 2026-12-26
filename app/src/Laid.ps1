@@ -27,6 +27,7 @@ public class MtMark {
     public int Same;        // laid out from this place and not changed since (or the same file elsewhere, saved before the .tpf)
     public int Changed;     // laid out from this place, the PSD was written again after the .tpf was saved
     public int Again;       // the same order piece, laid out from another folder
+    public int AgainNew;    // ... of these, how many were written after that .tpf was saved: packed again since, maybe corrected
     public int Maybe;       // the same names, but names that do not hold an order number
     public string[] Files = new string[0];     // the .tpf files, best first, without folder
     public string[] Missing = new string[0];   // PSD names that are in no .tpf
@@ -183,7 +184,7 @@ public class MtLaid {
                     int g = Grade(p, time, h);
                     if (g > best || (g == best && by != null && h.File.Time > by.File.Time)) { best = g; by = h; }
                 }
-                if (best == 4) m.Same++; else if (best == 3) m.Changed++; else if (best == 2) m.Again++; else if (best == 1) m.Maybe++;
+                if (best == 4) m.Same++; else if (best == 3) m.Changed++; else if (best == 2) { m.Again++; if (time > by.File.Time.AddSeconds(3)) m.AgainNew++; } else if (best == 1) m.Maybe++;
                 else missing.Add(Leaf(p));
                 if (by != null) { var n = Leaf(by.File.Path); int c; count.TryGetValue(n, out c); count[n] = c + 1; }
             }
@@ -262,11 +263,12 @@ function Get-LaidState($mark, [string]$sent, [bool]$complete, [DateTime]$now) {
         if ($complete -and $null -ne $sentAt -and $sentAt -gt $now.AddDays(-$script:LaidDays)) { return @{ Kind = 'sent'; Text = "发送过（$sent），没看到之后存的 .tpf" } }
         return @{ Kind = 'sent'; Text = "之前已发送（$sent）" }
     }
-    if ($mark.Kind -eq 'none' -and $mark.TwinCount -gt 0 -and $mark.TwinCount -eq $mark.Total) { return @{ Kind = 'twin'; Text = "和「$(Split-Path -Leaf $mark.Twin)」是同样的单" } }
+    # Packed twice. When the other one has been laid out, this one has nothing newer to offer, unless it was made after that.
+    if (($mark.Kind -eq 'none' -or ($mark.Kind -eq 'again' -and $mark.AgainNew -eq 0)) -and $mark.TwinCount -gt 0 -and $mark.TwinCount -eq $mark.Total) { return @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $mark.Twin)」一样" } }
     switch ($mark.Kind) {
         'part' { return @{ Kind = 'part'; Text = "只排过 $hits/$($mark.Total) 张：$tpf" } }
-        'changed' { return @{ Kind = 'changed'; Text = "排过，但 $($mark.Changed) 张图后来改过：$tpf" } }
-        'again' { return @{ Kind = 'again'; Text = "同样的单在别的文件夹排过：$tpf" } }
+        'changed' { return @{ Kind = 'changed'; Text = "排过，但 $($mark.Changed) 张后来改过：$tpf" } }
+        'again' { return @{ Kind = 'again'; Text = "别的文件夹排过：$tpf" } }
         'maybe' { return @{ Kind = 'maybe'; Text = "可能排过（图片同名）：$tpf" } }
     }
     if ($mark.TwinCount -gt 0) { return @{ Kind = 'part'; Text = "有 $($mark.TwinCount) 张和「$(Split-Path -Leaf $mark.Twin)」一样" } }

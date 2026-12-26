@@ -257,6 +257,24 @@ function Get-ReportFolder {
     return Join-Path (Join-Path (Split-Path -Parent $day) '核对表') (Split-Path -Leaf $day)
 }
 
+# Folders sent into the open document that is not saved yet; kept in a file, so closing the tool does not lose them.
+function Set-OpenDoc($doc) {
+    $script:OpenDoc = $doc
+    try {
+        $file = Join-Path $script:DataDir 'open_doc.json'
+        if ($null -ne $doc) { Write-DataFile 'open_doc.json' (ConvertTo-Json $doc) }
+        elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    } catch { }
+}
+function Read-OpenDoc {
+    try {
+        $file = Join-Path $script:DataDir 'open_doc.json'
+        if (-not (Test-Path -LiteralPath $file)) { return }
+        if (((Get-Date) - [System.IO.File]::GetLastWriteTime($file)).TotalHours -gt 12) { Set-OpenDoc $null; return }   # another day's document
+        $d = ConvertFrom-Json ([System.IO.File]::ReadAllText($file))
+        $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }) }
+    } catch { }
+}
 # Numbers of this group that were sent into the document still open in Mengtai: they belong in its name as well.
 function Get-OpenDocNumbers {
     if ($null -eq $script:OpenDoc -or $script:OpenDoc.Group -ne $script:GroupDir) { return @() }
@@ -269,10 +287,12 @@ function Save-OpenDoc($rows) {
     $nums = @($rows | ForEach-Object { $_.Tag.Number })
     if ($nums.Count -eq 0) { return }
     $title = ''; try { $title = Get-DtpDocName } catch { }
-    if ($null -eq $script:OpenDoc) { $script:OpenDoc = @{ Group = $script:GroupDir; Numbers = @() } }
-    elseif ($script:OpenDoc.Group -ne $script:GroupDir) { $script:OpenDoc.Group = '' }   # two groups in one document: no name of our own
-    $script:OpenDoc.Numbers = @($script:OpenDoc.Numbers) + $nums
-    $script:OpenDoc.Title = $title
+    $group = $script:GroupDir; $old = @()
+    if ($script:OpenDoc) {
+        $old = @($script:OpenDoc.Numbers)
+        if ($script:OpenDoc.Group -ne $group) { $group = '' }   # two groups in one document: no name of our own
+    }
+    Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Title = $title }
 }
 
 function Update-SuggestedName {
@@ -406,7 +426,7 @@ function Export-Report($rows) {
 }
 
 function Start-Batch {
-    $rows = Get-CheckedRows
+    $rows = @(Get-CheckedRows)
     if ($rows.Count -eq 0) { Show-Info '没有勾选任何文件夹。'; return }
     $bad = @($rows | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' })
     if ($bad.Count -gt 0) {
@@ -414,7 +434,7 @@ function Start-Batch {
         $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。" 'YesNo'
         if ($ans -ne 'Yes') { return }
         foreach ($b in $bad) { $b.Cells['pick'].Value = $false }
-        $rows = Get-CheckedRows
+        $rows = @(Get-CheckedRows)
         Update-SuggestedName
         if ($rows.Count -eq 0) { return }
     }
@@ -435,7 +455,7 @@ function Start-Batch {
         if ($ans -eq 'No') {
             $skip = @{}; foreach ($f in $q.Again) { $skip[$f.Path] = $true }
             foreach ($row in $rows) { if ($skip.ContainsKey($row.Tag.Path)) { $row.Cells['pick'].Value = $false } }
-            $rows = Get-CheckedRows
+            $rows = @(Get-CheckedRows)
             Update-SuggestedName; Update-Summary
             if ($rows.Count -eq 0) { Show-Info '勾的都排过了，没有要排的。'; return }
         } elseif ($ans -ne 'Yes') { return }
@@ -447,7 +467,7 @@ function Start-Batch {
 
     if (($chkTpf.Checked -or $chkPrn.Checked) -and -not $txtName.Text.Trim()) { Show-Info '文档名是空的，没法自动存文件。请填上文档名，或去掉下面两个"自动"的勾。'; return }
     try { $doc = Get-DtpDocName } catch { Show-Info $_.Exception.Message; return }
-    if (-not $doc -or ($script:OpenDoc -and $script:OpenDoc.Title -ne $doc)) { $script:OpenDoc = $null }
+    if (-not $doc -or ($script:OpenDoc -and $script:OpenDoc.Title -ne $doc)) { Set-OpenDoc $null }
     if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the document may have been closed since
     if ($doc) {
         $in = @(Get-OpenDocNumbers)
@@ -523,9 +543,11 @@ function Start-Batch {
         $btnStop.Enabled = $false
     }
     # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
+    $script:Marking = $true   # keeps the document name as it was in this run
     foreach ($row in $rows) {
         if ($row.Tag.SentNow -and $row.Cells['pick'].Value -eq $true) { $row.Cells['pick'].Value = $false; Set-RowResult $row '✓ 已发送（停在清空列表）' }
     }
+    $script:Marking = $false
     $sentRows = @($rows | Where-Object { $_.Tag.SentNow })
     Save-OpenDoc $sentRows
     $saveMsg = ''
@@ -538,7 +560,7 @@ function Start-Batch {
             if ($chkTpf.Checked) {
                 $lblStatus.Text = '正在保存排版文件…'; [System.Windows.Forms.Application]::DoEvents()
                 Save-DtpDocument $out.Tpf
-                $script:OpenDoc = $null
+                Set-OpenDoc $null
                 $saveMsg += "`n已保存：$($out.Tpf)"
             }
             if ($chkPrn.Checked) {
@@ -577,7 +599,7 @@ function Show-NewVersion {
 function Get-ReopenState {
     $rows = @($grid.Rows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = $(if ($_.Cells['result'].Value -ne $_.Tag.LaidText) { [string]$_.Cells['result'].Value } else { '' }) } })
     return @{
-        OpenDoc = $script:OpenDoc; Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
+        Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
         Tpf = $chkTpf.Checked; Prn = $chkPrn.Checked; Method = $cmbMethod.SelectedIndex; Minimized = ($form.WindowState -eq 'Minimized')
     }
 }
@@ -603,7 +625,6 @@ function Restore-Reopen {
     Clear-Reopen
     if ($null -eq $s) { return }
     $chkTpf.Checked = [bool]$s.Tpf; $chkPrn.Checked = [bool]$s.Prn; $cmbMethod.SelectedIndex = [int]$s.Method
-    if ($s.OpenDoc) { $script:OpenDoc = @{ Group = [string]$s.OpenDoc.Group; Title = [string]$s.OpenDoc.Title; Numbers = @($s.OpenDoc.Numbers) } }
     if ($s.Folder -and (Test-Path -LiteralPath $s.Folder)) {
         Import-GroupFolder $s.Folder
         $old = @{}; foreach ($r in @($s.Rows)) { $old[$r.Path] = $r }
@@ -712,7 +733,7 @@ $lnkNew.Add_LinkClicked({ Restart-ForUpdate })
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick }; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
-$form.Add_Shown({ try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
+$form.Add_Shown({ Read-OpenDoc; try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
 # ---------- events ----------
