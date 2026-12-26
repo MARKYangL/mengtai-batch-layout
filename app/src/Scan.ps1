@@ -37,6 +37,11 @@ function Get-GofoFolders([string]$groupDir) {
             Leftover   = [string[]]$leftover.ToArray()
             MissingPsd = [string[]]$missing.ToArray()
             Status     = $status
+            LaidKind   = 'none'   # already laid out? see Laid.ps1
+            LaidText   = ''
+            LaidTwin   = ''
+            Touched    = $false   # the person set the tick
+            SentNow    = $false   # sent in this run
         }
     }
     $withNumber = @($rows | Where-Object { $null -ne $_.Number } | Sort-Object Number)

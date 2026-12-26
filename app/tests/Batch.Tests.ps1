@@ -3,10 +3,11 @@
 . (Join-Path $PSScriptRoot '..\src\Scan.ps1')
 . (Join-Path $PSScriptRoot '..\src\DtpNames.ps1')
 . (Join-Path $PSScriptRoot '..\src\Steps.ps1')
+. (Join-Path $PSScriptRoot '..\src\Laid.ps1')
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder') {
+foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc') {
     $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -20,9 +21,14 @@ function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon, [string
 function Show-Info($text) { [void](Show-Ask $text) }
 function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
 function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { }; function Update-Summary { }
-function Get-SentLog { return @{} }; function Add-SentLog($p) { $script:Did += "记录$(Split-Path -Leaf $p)" }
-function Get-DtpDocName { return '' }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
+function Get-SentLog { return @{} }; function Add-SentLog($p) { if (Test-Fails 'log') { throw '磁盘满了' }; $script:Did += "记录$(Split-Path -Leaf $p)" }
+function Get-DtpDocName { return $script:Doc }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
 function Confirm-PrintFolder { return $true }
+# What the look at the layout files found: folder number -> @(kind, text, twin).
+function Wait-LaidScan {
+    $script:LaidScan = @{ Done = @{ IsCompleted = $true }; Complete = (-not $script:Gap); Unreadable = @($script:Gap | Where-Object { $_ }) }
+    foreach ($f in $script:Folders) { $l = @($script:Laid[$f.Number]); if ($l[0]) { $f.LaidKind = $l[0]; $f.LaidText = $l[1]; $f.LaidTwin = $l[2] } }
+}
 function Test-OcrLanguage { return $script:Lang }
 function Set-LayoutBaseline { }; function Save-LayoutSettings { }; function Write-RunLog { }
 function Test-StopRequested { return $false }
@@ -41,9 +47,10 @@ function Send-Layout { if (Test-Fails 'send') { throw '认不出' }; $script:Did
 function Wait-LayoutSuccess { return -not (Test-Fails 'success') }
 function Clear-LayoutList { if (Test-Fails 'clear') { throw '认不出红叉' }; $script:Did += '清空' }
 
-function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2) {
+function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2, [hashtable]$laid = @{}, [string]$gap = '') {
+    $script:Laid = $laid; $script:Gap = $gap; $script:LaidGapSeen = $null; $script:Doc = ''; $script:OpenDoc = $null
     $script:Fail = $fail; $script:Answers = $answers; $script:Asked = @(); $script:Did = @(); $script:Lang = @('zh-Hans-CN')
-    $script:Folders = @(1..$folders | ForEach-Object { [PSCustomObject]@{ Name = "GOFO-$_"; Path = "C:/x/$_"; Number = $_; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @() } })
+    $script:Folders = @(1..$folders | ForEach-Object { [PSCustomObject]@{ Name = "GOFO-$_"; Path = "C:/x/$_"; Number = $_; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @(); LaidKind = 'none'; LaidText = ''; LaidTwin = '' } })
     $script:GroupDir = Join-Path $TestDrive '八组'
     New-Item -ItemType Directory -Path $script:GroupDir -Force | Out-Null
     $rows = @($script:Folders | ForEach-Object { @{ Tag = $_; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } } })
@@ -61,7 +68,7 @@ if (-not ('System.Windows.Forms.Application' -as [type])) {
 }
 
 Describe '整批：停住以后怎么接着排' {
-    $one = '放 发送 清空 记录1'; $two = '放 发送 清空 记录2'; $save = '存tpf 出prn'
+    $one = '放 发送 记录1 清空'; $two = '放 发送 记录2 清空'; $save = '存tpf 出prn'
     It '一切正常，一次都不问' {
         Start-TestBatch @{} @() | Should Be "$one $two $save"
         $script:Asked.Count | Should Be 1   # only the closing message
@@ -94,14 +101,74 @@ Describe '整批：停住以后怎么接着排' {
         Start-TestBatch @{ differs = @($true) } @('Cancel') | Should Be '放'
         ($script:Asked[0] -like '*99*100*') | Should Be $true
     }
-    It '发送认不出，人工发送后只清空，不会重复发送' { Start-TestBatch @{ send = @($true) } @('Yes') | Should Be "放 清空 记录1 $two $save" }
+    It '发送认不出，人工发送后只清空，不会重复发送' { Start-TestBatch @{ send = @($true) } @('Yes') | Should Be "放 记录1 清空 $two $save" }
     It '等不到成功，人工确认后不会重复发送' { Start-TestBatch @{ success = @($true) } @('Yes') | Should Be "$one $two $save" }
     It '清空认不出红叉，重试后继续' { Start-TestBatch @{ clear = @($true) } @('Retry') | Should Be "$one $two $save" }
-    It '拖放没成功，人工拖进去后继续' { Start-TestBatch @{ drop = @($true) } @('Yes') | Should Be "发送 清空 记录1 $two $save" }
+    It '拖放没成功，人工拖进去后继续' { Start-TestBatch @{ drop = @($true) } @('Yes') | Should Be "发送 记录1 清空 $two $save" }
     It '中途取消：前面排好的有记录，不自动存文件' { Start-TestBatch @{ send = @($false, $true) } @('Cancel') | Should Be "$one 放" }
+    It '停在清空列表点了取消：这一单已经记下，勾也去掉，下次不会再排' {
+        Start-TestBatch @{ clear = @($true) } @('Cancel') | Should Be '放 发送 记录1'
+        $script:grid.Rows[0].Cells['pick'].Value | Should Be $false
+        $script:grid.Rows[1].Cells['pick'].Value | Should Be $true
+        $script:grid.Rows[0].Cells['result'].Value | Should Be '✓ 已发送（停在清空列表）'
+        ($script:Asked[-1] -like '*已经发送的 1 个*没存*') | Should Be $true
+        ($script:OpenDoc.Numbers -join ',') | Should Be '1'
+    }
+    It '还没看到成功就取消：不算排过，勾还在' {
+        Start-TestBatch @{ success = @($true) } @('Cancel') | Should Be '放 发送'
+        $script:grid.Rows[0].Cells['pick'].Value | Should Be $true
+        $script:OpenDoc | Should Be $null
+    }
+    It '清空重试几次，只记一次' { Start-TestBatch @{ clear = @($true, $true) } @('Retry', 'Retry') | Should Be "$one $two $save" }
+    It '最后一个停在清空：说清楚只差存文件' {
+        Start-TestBatch @{ clear = @($false, $true) } @('Cancel') | Should Be "$one 放 发送 记录2"
+        ($script:Asked[-1] -like '*只差存文件*') | Should Be $true
+    }
+    It '全部存好以后，不再记得打开的文档' { Start-TestBatch @{} @() | Out-Null; $script:OpenDoc | Should Be $null }
+    It '记录存不进去：照样排完，最后说出来' {
+        Start-TestBatch @{ log = @($true) } @() | Should Be "放 发送 清空 $two $save"
+        ($script:Asked[-1] -like '*记录没存上*磁盘满了*') | Should Be $true
+    }
     It 'Windows 没有中文识别：开始前就说明怎么装' {
         Mock Test-OcrLanguage { @('en-US') }
         Start-TestBatch @{} @() | Should Be ''
         ($script:Asked[0] -like '*中文*') | Should Be $true
     }
+}
+
+Describe '整批：开始前对照已经排过的' {
+    $one = '放 发送 记录1 清空'; $two = '放 发送 记录2 清空'; $save = '存tpf 出prn'
+    $done1 = @{ 1 = @('done', '排过：1 八组 1', '') }
+    It '勾了排过的：问一次，写明出自哪个文件' {
+        Start-TestBatch @{} @('Cancel') 2 $done1 | Should Be ''
+        ($script:Asked[0] -like '*GOFO-1*排过：1 八组 1*') | Should Be $true
+    }
+    It '选跳过：只排别的' { Start-TestBatch @{} @('No') 2 $done1 | Should Be "$two $save"; $script:grid.Rows[0].Cells['pick'].Value | Should Be $false }
+    It '选再排一次：照排' { Start-TestBatch @{} @('Yes') 2 $done1 | Should Be "$one $two $save" }
+    It '全都排过又选跳过：不开始' { Start-TestBatch @{} @('No') 1 $done1 | Should Be '' }
+    It '只排过一部分：不会给【跳过】，只能整个照排或回去看' {
+        $part = @{ 1 = @('part', '只排过 3/100 张：1', '') }
+        Start-TestBatch @{} @('No') 2 $part | Should Be ''
+        $script:grid.Rows[0].Cells['pick'].Value | Should Be $true
+        Start-TestBatch @{} @('Yes') 2 $part | Should Be "$one $two $save"
+    }
+    It '同样的单打包了两次：两个都勾才问，只勾一个不问' {
+        Start-TestBatch @{} @('No') 2 @{ 2 = @('twin', '和「GOFO-1」是同样的单', 'C:/x/1') } | Should Be "$one $save"
+        Start-TestBatch @{} @() 2 @{ 2 = @('twin', '和「GOFO-9」是同样的单', 'C:/x/9') } | Should Be "$one $two $save"
+    }
+    It '有排版文件读不出来：先说，再由人决定' {
+        Start-TestBatch @{} @('No') 2 @{} 'C:/x/坏.tpf' | Should Be ''
+        ($script:Asked[0] -like '*坏.tpf*没标全*') | Should Be $true
+        Start-TestBatch @{} @('Yes') 2 @{} 'C:/x/坏.tpf' | Should Be "$one $two $save"
+    }
+}
+
+Describe '接着排时文档名包括已经在文档里的' {
+    $rows = @(@{ Tag = @{ Number = 18 } }, @{ Tag = @{ Number = 28 } })
+    BeforeEach { $script:GroupDir = 'C:/x/八组'; $script:OpenDoc = $null; $script:Doc = 'untitled.tpf'; Save-OpenDoc $rows }
+    It '文档还开着：算进去' { (Get-OpenDocNumbers) -join ',' | Should Be '18,28' }
+    It '再停一次：接着累加' { Save-OpenDoc @(@{ Tag = @{ Number = 38 } }); (Get-OpenDocNumbers) -join ',' | Should Be '18,28,38' }
+    It '文档关了：不算' { $script:Doc = ''; @(Get-OpenDocNumbers).Count | Should Be 0 }
+    It '自己存成别的名字了：不算' { $script:Doc = '1 八组 18-28.tpf'; @(Get-OpenDocNumbers).Count | Should Be 0 }
+    It '换了一个组：不算' { $script:GroupDir = 'C:/x/九组'; @(Get-OpenDocNumbers).Count | Should Be 0 }
 }

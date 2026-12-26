@@ -17,11 +17,14 @@ Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
 . (Join-Path $PSScriptRoot 'Update.ps1')
 . (Join-Path $PSScriptRoot 'PrintFolder.ps1')
+. (Join-Path $PSScriptRoot 'Laid.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
 $script:GroupDir = $null
 $script:Running = $false
+$script:Marking = $false   # the program itself is changing ticks
+$script:OpenDoc = $null    # folders sent into the layout document that is open and not saved yet
 $script:Busy = $false   # from the press of the start button until the last file is saved
 
 $statusText = @{ ok = '正常'; warn = '有残留图片'; error = '缺 PSD'; empty = '没有 PSD'; nonumber = '无编号' }
@@ -83,7 +86,7 @@ $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblV
 $cardList = New-Object MtCard
 $cardList.Location = '20,92'; $cardList.Size = New-Object System.Drawing.Size(984, 400); $cardList.Anchor = 'Top,Bottom,Left,Right'
 $lblSummary = New-Text '' $uiFont $grey; $lblSummary.Location = '18,16'
-$lnkAll = New-TextLink '全选'; $lnkNone = New-TextLink '全不选'; $lnkUnsent = New-TextLink '只选没发过的'
+$lnkAll = New-TextLink '全选'; $lnkNone = New-TextLink '全不选'; $lnkUnsent = New-TextLink '只选没排过的'
 $lnkUnsent.Anchor = 'Top,Right'; $lnkNone.Anchor = 'Top,Right'; $lnkAll.Anchor = 'Top,Right'
 $lnkAll.Location = '760,16'; $lnkNone.Location = '806,16'; $lnkUnsent.Location = '866,16'
 
@@ -104,7 +107,7 @@ $grid.RowTemplate.Height = 36
 $colCheck = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
 $colCheck.Name = 'pick'; $colCheck.HeaderText = ''; $colCheck.Width = 44
 [void]$grid.Columns.Add($colCheck)
-foreach ($c in @(@('num', '编号', 64), @('name', '文件夹', 360), @('psd', 'PSD', 64), @('left', '残留图片', 80), @('miss', '缺 PSD', 70), @('state', '状态', 100), @('result', '结果', 200))) {
+foreach ($c in @(@('num', '编号', 64), @('name', '文件夹', 300), @('psd', 'PSD', 64), @('left', '残留图片', 80), @('miss', '缺 PSD', 70), @('state', '状态', 100), @('result', '结果', 200))) {
     $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]; $col.ReadOnly = $true; $col.SortMode = 'NotSortable'
     [void]$grid.Columns.Add($col)
@@ -219,6 +222,11 @@ function Update-Summary {
     $issues = @($all | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' }).Count
     $text = "$($all.Count) 个文件夹，勾了 $($checked.Count) 个，共 $psd 个 PSD"
     if ($issues -gt 0) { $text += "，$issues 个缺 PSD" }
+    $laid = @($all | Where-Object { $_.Tag.LaidKind -in 'done', 'sent', 'twin' -and $_.Cells['pick'].Value -ne $true }).Count
+    $look = @($checked | Where-Object { $_.Tag.LaidKind -and $_.Tag.LaidKind -ne 'none' }).Count
+    if ($laid -gt 0) { $text += "，排过的 $laid 个没勾" }
+    if ($look -gt 0) { $text += "，$look 个要看一下" }
+    if ($all.Count -gt 0 -and -not $script:LaidShown -and $script:FolderState -ne 'found') { $text += '（正在对照排版文件…）' }
     $lblSummary.Text = $text
     $lblSummary.ForeColor = $(if ($issues -gt 0) { $errInk } else { $grey })
 }
@@ -249,8 +257,27 @@ function Get-ReportFolder {
     return Join-Path (Join-Path (Split-Path -Parent $day) '核对表') (Split-Path -Leaf $day)
 }
 
+# Numbers of this group that were sent into the document still open in Mengtai: they belong in its name as well.
+function Get-OpenDocNumbers {
+    if ($null -eq $script:OpenDoc -or $script:OpenDoc.Group -ne $script:GroupDir) { return @() }
+    $title = ''; try { $title = Get-DtpDocName } catch { }
+    if (-not $title -or $title -ne $script:OpenDoc.Title) { return @() }   # closed, or saved under a name by hand
+    return @($script:OpenDoc.Numbers)
+}
+# After a run that did not end with a saved file: remembers what the open document holds.
+function Save-OpenDoc($rows) {
+    $nums = @($rows | ForEach-Object { $_.Tag.Number })
+    if ($nums.Count -eq 0) { return }
+    $title = ''; try { $title = Get-DtpDocName } catch { }
+    if ($null -eq $script:OpenDoc) { $script:OpenDoc = @{ Group = $script:GroupDir; Numbers = @() } }
+    elseif ($script:OpenDoc.Group -ne $script:GroupDir) { $script:OpenDoc.Group = '' }   # two groups in one document: no name of our own
+    $script:OpenDoc.Numbers = @($script:OpenDoc.Numbers) + $nums
+    $script:OpenDoc.Title = $title
+}
+
 function Update-SuggestedName {
-    $nums = @(Get-CheckedRows | ForEach-Object { $_.Tag.Number })
+    $nums = @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }) + @(Get-OpenDocNumbers) | Select-Object -Unique
+    $nums = @($nums)
     $script:LastSuggested = ''
     if ($nums.Count -eq 0 -or -not $script:GroupDir) { $txtName.Text = ''; return }
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
@@ -283,22 +310,66 @@ function Import-GroupFolder([string]$dir) {
     $lblDir.Text = (Split-Path -Leaf $dir) + '  ' + (Split-Path -Leaf (Split-Path -Parent $dir))
     $txtDir.Text = $dir
     $script:Folders = Get-GofoFolders $dir
-    $grid.Rows.Clear()
-    $sent = Get-SentLog
-    foreach ($f in $script:Folders) {
-        $check = ($f.Status -eq 'ok' -or $f.Status -eq 'warn')
-        $result = ''
-        if ($sent.ContainsKey($f.Path)) { $check = $false; $result = "之前已发送（$($sent[$f.Path])）" }
-        $i = $grid.Rows.Add($check, $(if ($null -ne $f.Number) { $f.Number } else { '' }), $f.Name, $f.PsdCount, $f.Leftover.Count, $f.MissingPsd.Count, $statusText[$f.Status], $result)
-        $row = $grid.Rows[$i]
-        $row.Tag = $f
-        if ($f.Status -eq 'nonumber') { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = $grey }
-        elseif ($f.Status -eq 'error' -or $f.Status -eq 'empty') { $row.Cells['state'].Style.ForeColor = $errInk; $row.Cells['miss'].Style.ForeColor = $errInk }
-        elseif ($f.Status -eq 'warn') { $row.Cells['state'].Style.ForeColor = $warnInk; $row.Cells['left'].Style.ForeColor = $warnInk }
-        if ($result) { $row.Cells['result'].Style.ForeColor = $grey }
-    }
+    $script:Marking = $true
+    try {
+        $grid.Rows.Clear()
+        $sent = Get-SentLog
+        foreach ($f in $script:Folders) {
+            $state = Get-LaidState $null $sent[$f.Path] $false (Get-Date)
+            $i = $grid.Rows.Add((Test-LaidTick $f.Status $state.Kind), $(if ($null -ne $f.Number) { $f.Number } else { '' }), $f.Name, $f.PsdCount, $f.Leftover.Count, $f.MissingPsd.Count, $statusText[$f.Status], '')
+            $row = $grid.Rows[$i]
+            $row.Tag = $f
+            $row.Cells['name'].ToolTipText = $f.Name
+            if ($f.Status -eq 'nonumber') { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = $grey }
+            elseif ($f.Status -eq 'error' -or $f.Status -eq 'empty') { $row.Cells['state'].Style.ForeColor = $errInk; $row.Cells['miss'].Style.ForeColor = $errInk }
+            elseif ($f.Status -eq 'warn') { $row.Cells['state'].Style.ForeColor = $warnInk; $row.Cells['left'].Style.ForeColor = $warnInk }
+            Set-LaidMark $row $state ''
+        }
+    } finally { $script:Marking = $false }
+    Request-LaidScan   # the layout files are read in the background, see Laid.ps1
     Update-SuggestedName
     Update-Summary
+}
+
+# Writes what is known about a folder in its row. The result of a run stays; it is newer.
+function Set-LaidMark($row, $state, [string]$twin) {
+    $f = $row.Tag; $cell = $row.Cells['result']
+    if (-not $cell.Value -or $cell.Value -eq $f.LaidText) {
+        $cell.Value = $state.Text
+        $cell.Style.ForeColor = $(if ($state.Kind -eq 'done') { $grey } else { $warnInk })
+    }
+    $cell.ToolTipText = $state.Text
+    $f.LaidKind = $state.Kind; $f.LaidText = $state.Text; $f.LaidTwin = $twin
+}
+
+# The result of a look at the layout files. $tick: also sets the ticks nobody has touched.
+function Show-LaidMarks([bool]$tick) {
+    $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date; $changed = $false
+    $marks = @{}; foreach ($m in $scan.Marks) { $marks[$m.Folder] = $m }
+    $script:Marking = $true
+    try {
+        foreach ($row in $grid.Rows) {
+            $f = $row.Tag; $m = $marks[$f.Path]
+            if ($null -eq $m) { continue }
+            Set-LaidMark $row (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $m.Twin
+            $f | Add-Member -NotePropertyName LaidMark -NotePropertyValue $m -Force
+            if ($tick -and -not $f.Touched -and $f.Status -ne 'nonumber') {
+                $want = Test-LaidTick $f.Status $f.LaidKind
+                if (($row.Cells['pick'].Value -eq $true) -ne $want) { $row.Cells['pick'].Value = $want; $changed = $true }
+            }
+        }
+    } finally { $script:Marking = $false }
+    if ($changed -and $txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }
+    $gap = Get-LaidGap $scan
+    if ($tick -and $gap -and $gap -ne $script:LaidGapSeen) { $lblStatus.Text = "$gap。排过的单可能没标全。"; $lblStatus.ForeColor = $warnInk }
+    Update-Summary
+}
+function Wait-ForLaid {
+    $form.Enabled = $false
+    try {
+        $lblStatus.Text = '正在看哪些单已经排过…'; $lblStatus.ForeColor = $ink
+        for ($i = 0; $i -lt 4; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+    } finally { $form.Enabled = $true }
 }
 
 function Set-RowResult($row, [string]$text) {
@@ -348,19 +419,40 @@ function Start-Batch {
         if ($rows.Count -eq 0) { return }
     }
 
-    $sent = Get-SentLog
-    $again = @($rows | Where-Object { $sent.ContainsKey($_.Tag.Path) })
-    if ($again.Count -gt 0) {
-        $names = ($again | ForEach-Object { $_.Tag.Name }) -join "`n"
-        $ans = Show-Ask "这些文件夹之前已经发送过：`n$names`n`n确定要再发送一次吗？" 'YesNo' 'Warning'
+    if (-not (Confirm-PrintFolder)) { $lblStatus.Text = '还没定好打印文件存到哪，所以没有开始。'; return }
+
+    Wait-LaidScan
+    $lblStatus.Text = '没有开始。'; $lblStatus.ForeColor = $ink   # until the run begins
+    $gap = Get-LaidGap $script:LaidScan
+    if ($gap -and $gap -ne $script:LaidGapSeen) {
+        $ans = Show-Ask "$gap。`n排过的单可能没标全，要自己留意。`n`n照样开始吗？" 'YesNo' 'Warning' 'Button2'
+        if ($ans -ne 'Yes') { return }
+        $script:LaidGapSeen = $gap   # the same thing is not asked twice
+    }
+    $q = Get-LaidQuestions @($rows | ForEach-Object { $_.Tag })
+    if ($q.Again.Count -gt 0) {
+        $ans = Show-Ask "这 $($q.Again.Count) 个文件夹之前排过：`n`n$(Get-LaidLines $q.Again)`n`n【是】再排一次；`n【否】跳过它们，只排别的；`n【取消】先不开始。" 'YesNoCancel' 'Warning' 'Button2'
+        if ($ans -eq 'No') {
+            $skip = @{}; foreach ($f in $q.Again) { $skip[$f.Path] = $true }
+            foreach ($row in $rows) { if ($skip.ContainsKey($row.Tag.Path)) { $row.Cells['pick'].Value = $false } }
+            $rows = Get-CheckedRows
+            Update-SuggestedName; Update-Summary
+            if ($rows.Count -eq 0) { Show-Info '勾的都排过了，没有要排的。'; return }
+        } elseif ($ans -ne 'Yes') { return }
+    }
+    if ($q.Unsure.Count -gt 0) {
+        $ans = Show-Ask "这 $($q.Unsure.Count) 个文件夹拿不准，请看一眼：`n`n$(Get-LaidLines $q.Unsure)`n`n【是】整个文件夹照排；`n【否】先不开始，回去看看。" 'YesNo' 'Warning' 'Button2'
         if ($ans -ne 'Yes') { return }
     }
 
-    if (-not (Confirm-PrintFolder)) { $lblStatus.Text = '还没定好打印文件存到哪，所以没有开始。'; return }
     if (($chkTpf.Checked -or $chkPrn.Checked) -and -not $txtName.Text.Trim()) { Show-Info '文档名是空的，没法自动存文件。请填上文档名，或去掉下面两个"自动"的勾。'; return }
     try { $doc = Get-DtpDocName } catch { Show-Info $_.Exception.Message; return }
+    if (-not $doc -or ($script:OpenDoc -and $script:OpenDoc.Title -ne $doc)) { $script:OpenDoc = $null }
+    if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the document may have been closed since
     if ($doc) {
-        $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
+        $in = @(Get-OpenDocNumbers)
+        $inText = $(if ($in.Count) { "里面已经有刚才发送的 $(Get-RangeText @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number }) $in)，存的名字是【$($txtName.Text)】。" })
+        $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。$inText`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
         if ($ans -ne 'Yes') { return }
     }
 
@@ -387,7 +479,8 @@ function Start-Batch {
     Show-Mini
     Start-Sleep -Milliseconds 500   # until the window has moved out of the picture
     $done = 0
-    $runError = $null
+    $runError = $null; $script:SentLogError = $null
+    foreach ($row in $rows) { $row.Tag | Add-Member -NotePropertyName SentNow -NotePropertyValue $false -Force }
     $idx = 0
     Set-Progress 0 $rows.Count ''
     try {
@@ -400,7 +493,6 @@ function Start-Batch {
                 if ($failed -lt 0) {
                     Set-RowResult $row '✓ 已发送'; $done++
                     Set-Progress $idx $rows.Count ''
-                    Add-SentLog $row.Tag.Path
                     $row.Cells['pick'].Value = $false
                     break
                 }
@@ -430,6 +522,12 @@ function Start-Batch {
         $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
         $btnStop.Enabled = $false
     }
+    # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
+    foreach ($row in $rows) {
+        if ($row.Tag.SentNow -and $row.Cells['pick'].Value -eq $true) { $row.Cells['pick'].Value = $false; Set-RowResult $row '✓ 已发送（停在清空列表）' }
+    }
+    $sentRows = @($rows | Where-Object { $_.Tag.SentNow })
+    Save-OpenDoc $sentRows
     $saveMsg = ''
     $wantAny = $chkTpf.Checked -or $chkPrn.Checked
     if ($wantAny -and -not $runError -and $done -eq $rows.Count) {
@@ -440,6 +538,7 @@ function Start-Batch {
             if ($chkTpf.Checked) {
                 $lblStatus.Text = '正在保存排版文件…'; [System.Windows.Forms.Application]::DoEvents()
                 Save-DtpDocument $out.Tpf
+                $script:OpenDoc = $null
                 $saveMsg += "`n已保存：$($out.Tpf)"
             }
             if ($chkPrn.Checked) {
@@ -452,14 +551,18 @@ function Start-Batch {
         } catch { $saveMsg += "`n自动存文件出错：$($_.Exception.Message)`n剩下的请在蒙泰里手动完成。" }
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
+        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字用下面的文档名。" }
+        elseif ($sentRows.Count -gt 0) { $saveMsg += "`n已经发送的 $($sentRows.Count) 个在蒙泰的文档里，还没存。接着排：清空排版列表，别关文档，再点【开始排版】，问到文档时选【是】。" }
     }
     $path = $null; $reportError = $null
     try { $path = Export-Report $rows } catch { $reportError = $_.Exception.Message }
     $msg = "完成 $done / $($rows.Count) 个文件夹。" + $saveMsg
     if ($runError) { $msg += "`n出错：$runError" }
+    if ($script:SentLogError) { $msg += "`n排过的记录没存上：$($script:SentLogError)" }
     if ($path) { $msg += "`n核对表：$path" }
     if ($reportError) { $msg += "`n核对表没存成：$reportError" }
     $lblStatus.Text = $msg; $lblStatus.ForeColor = $(if ($runError -or $done -lt $rows.Count) { $errInk } else { $ink })
+    Request-LaidScan
     Update-SuggestedName
     Update-Summary
     Show-Info $msg
@@ -472,9 +575,9 @@ function Show-NewVersion {
 }
 
 function Get-ReopenState {
-    $rows = @($grid.Rows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = [string]$_.Cells['result'].Value } })
+    $rows = @($grid.Rows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = $(if ($_.Cells['result'].Value -ne $_.Tag.LaidText) { [string]$_.Cells['result'].Value } else { '' }) } })
     return @{
-        Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
+        OpenDoc = $script:OpenDoc; Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
         Tpf = $chkTpf.Checked; Prn = $chkPrn.Checked; Method = $cmbMethod.SelectedIndex; Minimized = ($form.WindowState -eq 'Minimized')
     }
 }
@@ -500,13 +603,14 @@ function Restore-Reopen {
     Clear-Reopen
     if ($null -eq $s) { return }
     $chkTpf.Checked = [bool]$s.Tpf; $chkPrn.Checked = [bool]$s.Prn; $cmbMethod.SelectedIndex = [int]$s.Method
+    if ($s.OpenDoc) { $script:OpenDoc = @{ Group = [string]$s.OpenDoc.Group; Title = [string]$s.OpenDoc.Title; Numbers = @($s.OpenDoc.Numbers) } }
     if ($s.Folder -and (Test-Path -LiteralPath $s.Folder)) {
         Import-GroupFolder $s.Folder
         $old = @{}; foreach ($r in @($s.Rows)) { $old[$r.Path] = $r }
         foreach ($row in $grid.Rows) {
             $r = $old[$row.Tag.Path]
             if ($null -eq $r -or $row.Tag.Status -eq 'nonumber') { continue }
-            $row.Cells['pick'].Value = [bool]$r.Pick
+            $row.Cells['pick'].Value = [bool]$r.Pick; $row.Tag.Touched = $true
             if ($r.Result) { Set-RowResult $row $r.Result }
         }
         Update-Summary
@@ -519,6 +623,7 @@ function Restore-Reopen {
 # ---------- which 当天打印文件 (looked for in PrintFolder.ps1) ----------
 function Show-PrintFolder([bool]$new) {
     if ($new) { $lblStatus.Text = "打印文件会存到：$($script:PrintFolder)"; $lblStatus.ForeColor = $ink }
+    if ($script:GroupDir) { Request-LaidScan; Update-Summary }
     if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the number depends on what is in the folder
 }
 
@@ -606,7 +711,7 @@ $lnkNew.Add_LinkClicked({ Restart-ForUpdate })
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick }; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
 $form.Add_Shown({ try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
@@ -628,8 +733,7 @@ function Select-Rows([scriptblock]$want) {
 $lnkAll.Add_LinkClicked({ Select-Rows { param($r) $true } })
 $lnkNone.Add_LinkClicked({ Select-Rows { param($r) $false } })
 $lnkUnsent.Add_LinkClicked({
-    $sent = Get-SentLog
-    Select-Rows { param($r) (-not $sent.ContainsKey($r.Tag.Path)) -and ($r.Tag.Status -eq 'ok' -or $r.Tag.Status -eq 'warn') }
+    Select-Rows { param($r) Test-LaidTick $r.Tag.Status $r.Tag.LaidKind }
 })
 $btnStart.Add_Click({
     if ($script:Busy) { return }
@@ -639,12 +743,23 @@ $btnStart.Add_Click({
 })
 $btnStop.Add_Click({ $script:StopRequested = $true })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.CommitEdit('CurrentCellChange') } })
-$grid.Add_CellValueChanged({ if ($_.ColumnIndex -eq 0 -and -not $script:Running) { Update-SuggestedName; Update-Summary } })
+$grid.Add_CellValueChanged({
+    if ($_.ColumnIndex -ne 0 -or $_.RowIndex -lt 0 -or $script:Running -or $script:Marking) { return }
+    $f = $grid.Rows[$_.RowIndex].Tag
+    if ($f) { $f.Touched = $true }   # from now on the program leaves this tick alone
+    Update-SuggestedName; Update-Summary
+})
 $grid.Add_CellDoubleClick({
     if ($_.RowIndex -lt 0) { return }
     $f = $grid.Rows[$_.RowIndex].Tag
     $text = "残留图片（有同名 PSD，可以删）：`n" + ($(if ($f.Leftover.Count) { $f.Leftover -join "`n" } else { '无' })) +
-            "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' }))
+            "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' })) +
+            "`n`n以前排过没有：`n" + $(if ($f.LaidText) { $f.LaidText } else { '没看到排过' })
+    $m = $f.LaidMark
+    if ($m) {
+        if ($m.Files.Count) { $text += "`n出自：`n" + (@($m.Files | Select-Object -First 8) -join "`n") }
+        if ($m.Kind -eq 'part') { $text += "`n没排过的图：`n" + (@($m.Missing | Select-Object -First 10) -join "`n") + $(if ($m.Missing.Count -gt 10) { "`n…共 $($m.Missing.Count) 张" }) }
+    }
     Show-Info $text
 })
 

@@ -44,6 +44,7 @@ if (Test-Path -LiteralPath $locate) { . $locate }
 . (Join-Path $PSScriptRoot '..\src\Driver.ps1')
 . (Join-Path $PSScriptRoot '..\src\Steps.ps1')
 function Write-RunLog($text) { }
+function Add-SentLog { }
 function Set-RowResult($row, $text) { }
 
 # Scale: display scaling. Header: height of the list header at 100% (its text can wrap to more lines).

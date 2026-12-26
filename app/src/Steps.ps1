@@ -1,5 +1,5 @@
 ﻿# The steps for one folder, and what the person can choose when a step stops. Needs Driver.ps1 first;
-# Set-RowResult (shows the state of a row) comes from Main.ps1.
+# Set-RowResult (shows the state of a row) and Add-SentLog (remembers a sent folder) come from Main.ps1.
 
 # Runs one folder from step $startStep. Returns the index of the step that failed, or -1 when done.
 function Invoke-FolderSteps($row, [int]$startStep) {
@@ -23,9 +23,16 @@ function Invoke-FolderSteps($row, [int]$startStep) {
     if ($startStep -eq 0) {
         $f | Add-Member -NotePropertyName MtImages -NotePropertyValue $null -Force
         $f | Add-Member -NotePropertyName MtCopies -NotePropertyValue $null -Force
+        $f | Add-Member -NotePropertyName SentNow -NotePropertyValue $false -Force
     }
     for ($s = $startStep; $s -lt $steps.Count; $s++) {
         $script:CountUnclear = $false
+        # Laid out (seen by the program or by the person): written down now, not after the list is cleared, so a stop
+        # or a crash from here on does not lead to the same folder being laid out again.
+        if ($s -eq 4 -and -not $f.SentNow) {
+            $f.SentNow = $true
+            try { Add-SentLog $f.Path } catch { $script:SentLogError = $_.Exception.Message; Write-RunLog "没记下 $($f.Name)：$($script:SentLogError)" }
+        }
         Set-RowResult $row ("进行中：" + $steps[$s].Name)
         try { & $steps[$s].Run }
         catch {
