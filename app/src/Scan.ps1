@@ -57,7 +57,8 @@ function Get-OrderGroup([string]$name) {
 }
 
 # The ticked numbers as text. A run (18-20) says that everything in between is in the file, so only numbers that really
-# follow each other are drawn together: one apart, or ten apart where the group counts by tens (8, 18, 28 -> 8-28).
+# follow each other are drawn together: one apart, or ten apart in a numbered group, which counts by tens (八组 8, 18, 28 -> 8-28). 丙, 红组 and the like count by ones,
+# so 丙 8 and 18 stays 8、18. The report page (print-meter-report) uses the same rule.
 # Any other gap is written out: 1、3、5. A folder that is there but not ticked always breaks a run.
 # $all: every folder number of the group folder. $folders: the order folders; with 九组 and 十组 in one folder each group
 # counts for itself (9-29 and 10-30) and runs that overlap are written as one (9-30).
@@ -75,7 +76,7 @@ function Get-RangeText([int[]]$all, [int[]]$selected, $folders = @()) {
     $runs = New-Object System.Collections.Generic.List[object]
     foreach ($g in $names) {
         $mine = @($order | Where-Object { if ($groups.ContainsKey($_)) { $groups[$_].ContainsKey($g) } else { $g -eq '' } })
-        $tens = @($mine | Where-Object { $sel.ContainsKey($_) } | ForEach-Object { $_ % 10 } | Select-Object -Unique).Count -eq 1
+        $tens = $g -match '^([一二三四五六七八九十]+组|\d+组|)$' -and @($mine | Where-Object { $sel.ContainsKey($_) } | ForEach-Object { $_ % 10 } | Select-Object -Unique).Count -eq 1
         $run = $null
         foreach ($n in $mine) {
             if (-not $sel.ContainsKey($n)) { $run = $null; continue }
