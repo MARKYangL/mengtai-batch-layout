@@ -7,7 +7,7 @@
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc') {
+foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc', 'Test-OpenDoc', 'Get-NameFor', 'Clear-Ticks') {
     $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -20,7 +20,7 @@ function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon, [string
 }
 function Show-Info($text) { [void](Show-Ask $text) }
 function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
-function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { }; function Update-Summary { }
+function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { $script:txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }); $script:LastSuggested = $script:txtName.Text }; function Update-Summary { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { if (Test-Fails 'log') { throw '磁盘满了' }; $script:Did += "记录$(Split-Path -Leaf $p)" }
 function Get-DtpDocName { return $script:Doc }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
 function Confirm-PrintFolder { return $true }
@@ -34,7 +34,7 @@ function Set-LayoutBaseline { }; function Save-LayoutSettings { }; function Writ
 function Test-StopRequested { return $false }
 function Read-LayoutTitle { return @{ Images = 0; Exact = $true; Text = '' } }
 function Start-Sleep { }
-function Save-DtpDocument($p) { $script:Did += '存tpf' }
+function Save-DtpDocument($p) { $script:Did += '存tpf'; $script:SavedAs = [IO.Path]::GetFileNameWithoutExtension($p) }
 function Export-DtpPrintFile($p) { $script:Did += '出prn' }
 # Each step takes its next result from $script:Fail (step name -> list of $true = fails).
 function Test-Fails($step) { $l = @($script:Fail[$step]); if ($l.Count -eq 0) { return $false }; $script:Fail[$step] = @($l | Select-Object -Skip 1); return [bool]$l[0] }
@@ -47,10 +47,10 @@ function Send-Layout { if (Test-Fails 'send') { throw '认不出' }; $script:Did
 function Wait-LayoutSuccess { return -not (Test-Fails 'success') }
 function Clear-LayoutList { if (Test-Fails 'clear') { throw '认不出红叉' }; $script:Did += '清空' }
 
-function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2, [hashtable]$laid = @{}, [string]$gap = '') {
+function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2, [hashtable]$laid = @{}, [string]$gap = '', [scriptblock]$before = {}) {
     $script:Laid = $laid; $script:Gap = $gap; $script:LaidGapSeen = $null; $script:Doc = ''; $script:OpenDoc = $null
     $script:Fail = $fail; $script:Answers = $answers; $script:Asked = @(); $script:Did = @(); $script:Lang = @('zh-Hans-CN')
-    $script:Folders = @(1..$folders | ForEach-Object { [PSCustomObject]@{ Name = "GOFO-$_"; Path = "C:/x/$_"; Number = $_; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @(); LaidKind = 'none'; LaidText = ''; LaidTwin = '' } })
+    $script:Folders = @(1..$folders | ForEach-Object { [PSCustomObject]@{ Name = "GOFO-$_"; Path = "C:/x/$_"; Number = $_; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @(); LaidKind = 'none'; LaidText = ''; LaidTwin = ''; Touched = $false } })
     $script:GroupDir = Join-Path $TestDrive '八组'
     New-Item -ItemType Directory -Path $script:GroupDir -Force | Out-Null
     $rows = @($script:Folders | ForEach-Object { @{ Tag = $_; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } } })
@@ -60,6 +60,8 @@ function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2
     $script:cmbMethod = @{ SelectedIndex = 0 }
     $script:form = New-Object PSObject -Property @{ WindowState = '' }; $script:form | Add-Member ScriptMethod Activate { }
     $script:mini = New-Object PSObject; $script:mini | Add-Member ScriptMethod Hide { }
+    $script:LastSuggested = $null
+    . $before
     Start-Batch
     return ($script:Did -join ' ')
 }
@@ -176,7 +178,39 @@ Describe '接着排时文档名包括已经在文档里的' {
         $script:OpenDoc = $null; [IO.File]::SetLastWriteTime((Join-Path $script:DataDir 'open_doc.json'), (Get-Date).AddHours(-13)); Read-OpenDoc
         $script:OpenDoc | Should Be $null
     }
+    It '文档在蒙泰里关了：忘掉；蒙泰没开：先留着' {
+        function Get-DtpDocName { throw '找不到蒙泰主窗口' }
+        Test-OpenDoc; ($null -ne $script:OpenDoc) | Should Be $true
+        function Get-DtpDocName { return '' }
+        Test-OpenDoc; $script:OpenDoc | Should Be $null
+    }
     It '文档关了：不算' { $script:Doc = ''; @(Get-OpenDocNumbers).Count | Should Be 0 }
     It '自己存成别的名字了：不算' { $script:Doc = '1 八组 18-28.tpf'; @(Get-OpenDocNumbers).Count | Should Be 0 }
     It '换了一个组：不算' { $script:GroupDir = 'C:/x/九组'; @(Get-OpenDocNumbers).Count | Should Be 0 }
+}
+
+Describe '文档名' {
+    $auto = { Update-SuggestedName }
+    $openWith1 = { $script:Doc = 'untitled.tpf'; $script:OpenDoc = @{ Group = $script:GroupDir; Title = 'untitled.tpf'; Numbers = @(1) }; $script:grid.Rows[0].Cells['pick'].Value = $false }
+    It '跳过排过的以后，名字只剩要排的' {
+        [void](Start-TestBatch @{} @('No') 3 @{ 1 = @('done', '排过：x', '') } '' $auto); $script:SavedAs | Should Be '1 八组 2-3'
+    }
+    It '自己填的名字：跳过时不改，问的时候说明' {
+        [void](Start-TestBatch @{} @('No') 3 @{ 1 = @('done', '排过：x', '') } '' { Update-SuggestedName; $script:txtName.Text = '我的名字' })
+        $script:SavedAs | Should Be '我的名字'; ($script:Asked[0] -like '*自己填的【我的名字】*不会跟着改*') | Should Be $true
+    }
+    It '往没存的文档里接着排：先说里面有哪些、名字会写成什么，点是才改' {
+        [void](Start-TestBatch @{} @('Yes') 3 @{} '' { . $openWith1; Update-SuggestedName; $script:Shown = $script:txtName.Text })
+        $script:Shown | Should Be '1 八组 2-3'   # before the start only what is ticked
+        ($script:Asked[0] -like '*已经有之前发送的 1，*名字会写成【1 八组 1-3】*') | Should Be $true
+        $script:SavedAs | Should Be '1 八组 1-3'
+    }
+    It '不接着排：名字不动' {
+        Start-TestBatch @{} @('No') 3 @{} '' { . $openWith1; Update-SuggestedName } | Should Be ''
+        $script:txtName.Text | Should Be '1 八组 2-3'
+    }
+    It '最后一个停在清空：说出存的时候用的名字' {
+        [void](Start-TestBatch @{ clear = @($false, $false, $true) } @('Yes', 'Cancel') 3 @{} '' { Update-SuggestedName; $script:Doc = 'untitled.tpf' })
+        ($script:Asked[-1] -like '*名字可以用【1 八组 1-3】*') | Should Be $true
+    }
 }

@@ -214,6 +214,13 @@ function Set-Progress([int]$done, [int]$total, [string]$text) {
     [System.Windows.Forms.Application]::DoEvents()
 }
 
+# Every second while a document is remembered: forgets it when it has been closed in Mengtai.
+function Test-OpenDoc {
+    if ($null -eq $script:OpenDoc) { return }
+    try { $title = Get-DtpDocName } catch { return }   # Mengtai is not running or not answering: cannot tell
+    if (-not $title) { Set-OpenDoc $null }
+}
+
 function Update-Summary {
     $all = @($grid.Rows)
     $lblEmpty.Visible = ($all.Count -eq 0)
@@ -275,7 +282,8 @@ function Read-OpenDoc {
         $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }) }
     } catch { }
 }
-# Numbers of this group that were sent into the document still open in Mengtai: they belong in its name as well.
+# Numbers of this group that were sent into the document still open in Mengtai. They only get into the name when the
+# person says at the start that this run goes on in that document; the question names them.
 function Get-OpenDocNumbers {
     if ($null -eq $script:OpenDoc -or $script:OpenDoc.Group -ne $script:GroupDir) { return @() }
     $title = ''; try { $title = Get-DtpDocName } catch { }
@@ -295,15 +303,17 @@ function Save-OpenDoc($rows) {
     Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Title = $title }
 }
 
-function Update-SuggestedName {
-    $nums = @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }) + @(Get-OpenDocNumbers) | Select-Object -Unique
-    $nums = @($nums)
-    $script:LastSuggested = ''
-    if ($nums.Count -eq 0 -or -not $script:GroupDir) { $txtName.Text = ''; return }
+# The name for a document that holds these folder numbers: 5 丙 18-20.
+function Get-NameFor([int[]]$nums) {
+    if (-not $nums -or $nums.Count -eq 0 -or -not $script:GroupDir) { return '' }
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
     $day = Get-DayFolder
     $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
-    $txtName.Text = Get-SuggestedName (Get-NextSequence $names) (Split-Path -Leaf $script:GroupDir) (Get-RangeText $all $nums)
+    return Get-SuggestedName (Get-NextSequence $names) (Get-GroupPart (Split-Path -Leaf $script:GroupDir) $script:Folders) (Get-RangeText $all $nums)
+}
+# The name always follows the ticks, nothing else.
+function Update-SuggestedName {
+    $txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number })
     $script:LastSuggested = $txtName.Text
 }
 
@@ -425,17 +435,26 @@ function Export-Report($rows) {
     return $path
 }
 
+# The program takes ticks off; the name is dealt with by the caller.
+function Clear-Ticks($rows) {
+    $script:Marking = $true
+    try { foreach ($r in $rows) { $r.Cells['pick'].Value = $false; $r.Tag.Touched = $true } } finally { $script:Marking = $false }
+}
+
 function Start-Batch {
     $rows = @(Get-CheckedRows)
     if ($rows.Count -eq 0) { Show-Info '没有勾选任何文件夹。'; return }
+    # A name typed by hand stays; the person is told when folders are left out.
+    $typed = ($txtName.Text -ne $script:LastSuggested)
+    $typedNote = $(if ($typed) { "`n`n文档名是自己填的【$($txtName.Text)】，不会跟着改。" } else { '' })
     $bad = @($rows | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' })
     if ($bad.Count -gt 0) {
         $names = ($bad | ForEach-Object { $_.Tag.Name }) -join "`n"
-        $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。" 'YesNo'
+        $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。$typedNote" 'YesNo'
         if ($ans -ne 'Yes') { return }
-        foreach ($b in $bad) { $b.Cells['pick'].Value = $false }
+        Clear-Ticks $bad
         $rows = @(Get-CheckedRows)
-        Update-SuggestedName
+        if (-not $typed) { Update-SuggestedName }
         if ($rows.Count -eq 0) { return }
     }
 
@@ -451,12 +470,13 @@ function Start-Batch {
     }
     $q = Get-LaidQuestions @($rows | ForEach-Object { $_.Tag })
     if ($q.Again.Count -gt 0) {
-        $ans = Show-Ask "这 $($q.Again.Count) 个文件夹之前排过：`n`n$(Get-LaidLines $q.Again)`n`n【是】再排一次；`n【否】跳过它们，只排别的；`n【取消】先不开始。" 'YesNoCancel' 'Warning' 'Button2'
+        $ans = Show-Ask "这 $($q.Again.Count) 个文件夹之前排过：`n`n$(Get-LaidLines $q.Again)`n`n【是】再排一次；`n【否】跳过它们，只排别的；`n【取消】先不开始。$typedNote" 'YesNoCancel' 'Warning' 'Button2'
         if ($ans -eq 'No') {
             $skip = @{}; foreach ($f in $q.Again) { $skip[$f.Path] = $true }
-            foreach ($row in $rows) { if ($skip.ContainsKey($row.Tag.Path)) { $row.Cells['pick'].Value = $false } }
+            Clear-Ticks @($rows | Where-Object { $skip.ContainsKey($_.Tag.Path) })
             $rows = @(Get-CheckedRows)
-            Update-SuggestedName; Update-Summary
+            if (-not $typed) { Update-SuggestedName }
+            Update-Summary
             if ($rows.Count -eq 0) { Show-Info '勾的都排过了，没有要排的。'; return }
         } elseif ($ans -ne 'Yes') { return }
     }
@@ -466,12 +486,17 @@ function Start-Batch {
     }
 
     if (($chkTpf.Checked -or $chkPrn.Checked) -and -not $txtName.Text.Trim()) { Show-Info '文档名是空的，没法自动存文件。请填上文档名，或去掉下面两个"自动"的勾。'; return }
+    $docName = ''
     try { $doc = Get-DtpDocName } catch { Show-Info $_.Exception.Message; return }
     if (-not $doc -or ($script:OpenDoc -and $script:OpenDoc.Title -ne $doc)) { Set-OpenDoc $null }
-    if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the document may have been closed since
     if ($doc) {
-        $in = @(Get-OpenDocNumbers)
-        $inText = $(if ($in.Count) { "里面已经有刚才发送的 $(Get-RangeText @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number }) $in)，存的名字是【$($txtName.Text)】。" })
+        $in = @(Get-OpenDocNumbers); $inText = ''
+        if ($in.Count) {
+            $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
+            $inText = "`n`n这个文档里已经有之前发送的 $(Get-RangeText $all $in)，还没存过。"
+            if ($typed) { $inText += "文档名是自己填的【$($txtName.Text)】，不会跟着改。" }
+            else { $docName = Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in); $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
+        }
         $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。$inText`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
         if ($ans -ne 'Yes') { return }
     }
@@ -491,6 +516,7 @@ function Start-Batch {
     if ($null -eq $t.Images) { Show-Info "排版列表里好像还有文件，但读不清标题栏上的数字（识别到：'$($t.Text)'）。请先清空列表，并确认排版窗口没有被挡住。"; return }
     if ($t.Images -ne 0) { Show-Info "排版列表里已经有 $($t.Images) 个文件，请先清空再开始。"; return }
 
+    if ($docName) { $txtName.Text = $docName; $script:LastSuggested = $docName }
     $script:Running = $true
     $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
     $btnStop.Enabled = $true
@@ -573,7 +599,7 @@ function Start-Batch {
         } catch { $saveMsg += "`n自动存文件出错：$($_.Exception.Message)`n剩下的请在蒙泰里手动完成。" }
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
-        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字用下面的文档名。" }
+        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$(Get-NameFor @(Get-OpenDocNumbers))】。" }
         elseif ($sentRows.Count -gt 0) { $saveMsg += "`n已经发送的 $($sentRows.Count) 个在蒙泰的文档里，还没存。接着排：清空排版列表，别关文档，再点【开始排版】，问到文档时选【是】。" }
     }
     $path = $null; $reportError = $null
@@ -732,7 +758,7 @@ $lnkNew.Add_LinkClicked({ Restart-ForUpdate })
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick }; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
 $form.Add_Shown({ Read-OpenDoc; try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
