@@ -309,7 +309,7 @@ function Get-NameFor([int[]]$nums) {
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
     $day = Get-DayFolder
     $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
-    return Get-SuggestedName (Get-NextSequence $names) (Get-GroupPart (Split-Path -Leaf $script:GroupDir) $script:Folders) (Get-RangeText $all $nums)
+    return Get-SuggestedName (Get-NextSequence $names) (Get-NameGroup $script:GroupDir $script:Folders (Get-Date)) (Get-RangeText $all $nums $script:Folders)
 }
 # The name always follows the ticks, nothing else.
 function Update-SuggestedName {
@@ -493,7 +493,7 @@ function Start-Batch {
         $in = @(Get-OpenDocNumbers); $inText = ''
         if ($in.Count) {
             $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
-            $inText = "`n`n这个文档里已经有之前发送的 $(Get-RangeText $all $in)，还没存过。"
+            $inText = "`n`n这个文档里已经有之前发送的 $(Get-RangeText $all $in $script:Folders)，还没存过。"
             if ($typed) { $inText += "文档名是自己填的【$($txtName.Text)】，不会跟着改。" }
             else { $docName = Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in); $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
         }

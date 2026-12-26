@@ -49,23 +49,46 @@ function Get-GofoFolders([string]$groupDir) {
     return @($withNumber + $without)
 }
 
-# Selected numbers written as runs over the folder order, e.g. 18-28、58-78. $all = every folder number in order.
-function Get-RangeText([int[]]$all, [int[]]$selected) {
-    $order = @($all | Sort-Object -Unique)
+# The group as an order folder says it: GOFO-丙-18，... -> 丙, GOFO-18，八组... -> 八组, '' when it does not say.
+function Get-OrderGroup([string]$name) {
+    if ($name -match '-([甲乙丙丁戊己庚辛壬癸])-\d') { return $Matches[1] }
+    if ($name -match '[，,]\s*([一二三四五六七八九十百大小红橙黄绿青蓝紫白黑粉金银甲乙丙丁特殊]{1,3}组|\d{1,2}组)') { return $Matches[1] }
+    return ''
+}
+
+# The ticked numbers as text. A run (18-20) says that everything in between is in the file, so only numbers that really
+# follow each other are drawn together: one apart, or ten apart where the group counts by tens (8, 18, 28 -> 8-28).
+# Any other gap is written out: 1、3、5. A folder that is there but not ticked always breaks a run.
+# $all: every folder number of the group folder. $folders: the order folders; with 九组 and 十组 in one folder each group
+# counts for itself (9-29 and 10-30) and runs that overlap are written as one (9-30).
+function Get-RangeText([int[]]$all, [int[]]$selected, $folders = @()) {
+    $groups = @{}   # number -> groups that have it
+    foreach ($f in $folders) {
+        if ($null -eq $f.Number) { continue }
+        $n = [int]$f.Number
+        if (-not $groups.ContainsKey($n)) { $groups[$n] = @{} }
+        $groups[$n][(Get-OrderGroup $f.Name)] = $true
+    }
     $sel = @{}; foreach ($n in $selected) { $sel[$n] = $true }
-    $parts = New-Object System.Collections.Generic.List[string]
-    $runStart = $null; $runEnd = $null
-    foreach ($n in $order) {
-        if ($sel.ContainsKey($n)) {
-            if ($null -eq $runStart) { $runStart = $n }
-            $runEnd = $n
-        } elseif ($null -ne $runStart) {
-            $parts.Add($(if ($runStart -eq $runEnd) { "$runStart" } else { "$runStart-$runEnd" }))
-            $runStart = $null
+    $order = @(@($all) + @($selected) | Sort-Object -Unique)
+    $names = @($order | ForEach-Object { if ($groups.ContainsKey($_)) { $groups[$_].Keys } else { '' } } | Select-Object -Unique)
+    $runs = New-Object System.Collections.Generic.List[object]
+    foreach ($g in $names) {
+        $mine = @($order | Where-Object { if ($groups.ContainsKey($_)) { $groups[$_].ContainsKey($g) } else { $g -eq '' } })
+        $tens = @($mine | Where-Object { $sel.ContainsKey($_) } | ForEach-Object { $_ % 10 } | Select-Object -Unique).Count -eq 1
+        $run = $null
+        foreach ($n in $mine) {
+            if (-not $sel.ContainsKey($n)) { $run = $null; continue }
+            if ($run -and ($n - $run.To -eq 1 -or ($tens -and $n - $run.To -eq 10))) { $run.To = $n }
+            else { $run = @{ From = $n; To = $n }; $runs.Add($run) }
         }
     }
-    if ($null -ne $runStart) { $parts.Add($(if ($runStart -eq $runEnd) { "$runStart" } else { "$runStart-$runEnd" })) }
-    return ($parts -join '、')
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($runs | Sort-Object { $_.From }, { $_.To })) {
+        $last = $(if ($out.Count) { $out[$out.Count - 1] } else { $null })
+        if ($last -and $r.From -le $last.To) { if ($r.To -gt $last.To) { $last.To = $r.To } } else { $out.Add($r) }
+    }
+    return (@($out | ForEach-Object { if ($_.From -eq $_.To) { "$($_.From)" } else { "$($_.From)-$($_.To)" } }) -join '、')
 }
 
 # Next day-sequence number from the names already in the day folder ("4 七组 77.prn" -> 5).
@@ -97,12 +120,62 @@ function Get-GroupPart([string]$leaf, $folders) {
     $name = $name -replace '(?<=组) (?=[^\s\d]{1,3}组)', '-'   # 九组-十组, as the report page reads it
     if ($name) { return $name }
     # Only numbers: the group as the order folders say it, GOFO-丙-18，... or GOFO-18，八组...
-    $said = @($folders | ForEach-Object {
-        if ($_.Name -match '-([甲乙丙丁戊己庚辛壬癸])-\d') { $Matches[1] }
-        elseif ($_.Name -match '[，,]\s*([一二三四五六七八九十百大小红橙黄绿青蓝紫白黑粉金银甲乙丙丁特殊]{1,3}组|\d{1,2}组)') { $Matches[1] }
-    } | Select-Object -Unique)
-    if ($said.Count -eq 1) { return $said[0] }
+    $said = @($folders | ForEach-Object { Get-OrderGroup $_.Name } | Where-Object { $_ } | Select-Object -Unique)
+    if ($said.Count -ge 1 -and $said.Count -le 4) { return ($said -join '-') }
     return $leaf
+}
+
+# Is this group printed ahead of its day? Looks at the group folder and the folders around it; the nearest one that has
+# a date decides. The plugin calls every folder 提前打印12.27, also when it is laid out on the 27th, so a dated folder
+# only counts while its day has not come. 提前打印 without a date always counts; a plain date folder of a later day too.
+# Returns $null (no), '' (yes) or the day, 12.28, when it is not simply tomorrow.
+function Get-EarlyPrint([string]$path, $folders, [DateTime]$today) {
+    $have = @{}; foreach ($f in $folders) { if ($null -ne $f.Number) { $have[[int]$f.Number] = $true } }
+    $leaf = $true
+    $parts = @($path -split '[\\/]' | Where-Object { $_ }); [array]::Reverse($parts)
+    foreach ($part in $parts) {
+        $m = 0; $d = 0; $early = $part -match '提前'
+        if ($part -match '^\s*(?:20\d\d\s*[.\-_年]\s*)?(\d{1,2})\s*[.\-_月]\s*(\d{1,2})\s*[日号]?\s*$' -or
+            ($early -and $part -match '(?:^|[^\d.])(?:20\d\d\s*[.\-_年]\s*)?(\d{1,2})\s*[.月]\s*(\d{1,2})(?![\d.])')) { $m = [int]$Matches[1]; $d = [int]$Matches[2] }
+        elseif ($part -match '提前(?:打印|打)?\s*(\d{1,2})[-_](\d{1,2})(?!\d)') {
+            $m = [int]$Matches[1]; $d = [int]$Matches[2]
+            if ($leaf -and ($have.ContainsKey($m) -or $have.ContainsKey($d))) { $m = 0 }   # 提前打印 8-10: folder numbers
+        }
+        if ($leaf -and -not $early -and ($have.ContainsKey($m) -or $have.ContainsKey($d)) -and $part -match '-') { $m = 0 }
+        $leaf = $false
+        if ($m -ge 1 -and $m -le 12 -and $d -ge 1 -and $d -le 31) {
+            $day = $null   # the year in which that day is nearest
+            foreach ($y in ($today.Year - 1), $today.Year, ($today.Year + 1)) {
+                try { $t = New-Object DateTime $y, $m, $d } catch { continue }
+                if ($null -eq $day -or [Math]::Abs(($t - $today.Date).TotalDays) -lt [Math]::Abs(($day - $today.Date).TotalDays)) { $day = $t }
+            }
+            if ($null -ne $day) {
+                if ($day -le $today.Date) { return $null }
+                return $(if ($day -eq $today.Date.AddDays(1)) { '' } else { "$m.$d" })
+            }
+        }
+        if ($early) { return '' }
+    }
+    return $null
+}
+
+# Group part with 提前打印 in front when it is printed ahead, the way the report page reads it. 提前 and its date in the
+# folder's own name are taken out first, so they are neither said twice nor said on the day itself.
+function Get-NameGroup([string]$path, $folders, [DateTime]$today) {
+    $early = Get-EarlyPrint $path $folders $today
+    $leaf = Split-Path -Leaf $path
+    if ($leaf -match '提前' -or $null -ne $early) {
+        $have = @{}; foreach ($f in $folders) { if ($null -ne $f.Number) { $have[[int]$f.Number] = $true } }
+        $leaf = [regex]::Replace($leaf, '(?:20\d\d\s*[.\-_年]\s*)?(?<![\d.])\d{1,2}\s*[.月]\s*\d{1,2}(?![\d.])\s*[日号]?', ' ')
+        $leaf = [regex]::Replace($leaf, '提前(?:打印|打)?(?:\s*(\d{1,2})[-_](\d{1,2})(?!\d))?', {
+            param($m)
+            if ($m.Groups[1].Success -and ($have.ContainsKey([int]$m.Groups[1].Value) -or $have.ContainsKey([int]$m.Groups[2].Value))) { return ' ' + $m.Value.Substring($m.Groups[1].Index - $m.Index) }
+            return ' '
+        }).Trim()
+    }
+    $group = Get-GroupPart $leaf $folders
+    if ($null -eq $early) { return $(if ($group) { $group } else { Split-Path -Leaf $path }) }
+    return "提前打印$early $group".Trim()
 }
 
 function Get-SuggestedName([int]$sequence, [string]$groupName, [string]$rangeText) {
