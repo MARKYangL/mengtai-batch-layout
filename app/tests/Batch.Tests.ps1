@@ -6,8 +6,9 @@
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report') {
-    . ([scriptblock]::Create($ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true).Extent.Text))
+foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder') {
+    $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
+    if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
 
 function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon, [string]$default) {
@@ -20,7 +21,7 @@ function Show-Info($text) { [void](Show-Ask $text) }
 function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
 function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { }; function Update-Summary { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { $script:Did += "记录$(Split-Path -Leaf $p)" }
-function Get-DtpDocName { return '' }; function Get-DayFolder { return $TestDrive }
+function Get-DtpDocName { return '' }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
 function Test-OcrLanguage { return $script:Lang }
 function Set-LayoutBaseline { }; function Save-LayoutSettings { }; function Write-RunLog { }
 function Test-StopRequested { return $false }
@@ -42,7 +43,8 @@ function Clear-LayoutList { if (Test-Fails 'clear') { throw '认不出红叉' };
 function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2) {
     $script:Fail = $fail; $script:Answers = $answers; $script:Asked = @(); $script:Did = @(); $script:Lang = @('zh-Hans-CN')
     $script:Folders = @(1..$folders | ForEach-Object { [PSCustomObject]@{ Name = "GOFO-$_"; Path = "C:/x/$_"; Number = $_; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @() } })
-    $script:GroupDir = "$TestDrive"
+    $script:GroupDir = Join-Path $TestDrive '八组'
+    New-Item -ItemType Directory -Path $script:GroupDir -Force | Out-Null
     $rows = @($script:Folders | ForEach-Object { @{ Tag = $_; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } } })
     $script:grid = @{ Rows = $rows; ReadOnly = $false }
     foreach ($n in 'btnStart', 'btnPick', 'btnRefresh', 'btnStop', 'lblStatus') { Set-Variable -Scope Script -Name $n -Value @{ Enabled = $true; Text = ''; ForeColor = '' } }
@@ -62,6 +64,19 @@ Describe '整批：停住以后怎么接着排' {
     It '一切正常，一次都不问' {
         Start-TestBatch @{} @() | Should Be "$one $two $save"
         $script:Asked.Count | Should Be 1   # only the closing message
+    }
+    It '核对表单独放在 当天打印文件\核对表 里，组文件夹里不放东西，最后写明在哪' {
+        Start-TestBatch @{} @() | Out-Null
+        $dir = Join-Path (Join-Path (Join-Path $TestDrive '当天打印文件') '核对表') '12.26'
+        $files = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
+        ($files.Count -ge 1) | Should Be $true
+        @(Get-ChildItem -LiteralPath $script:GroupDir).Count | Should Be 0
+        $script:Asked[-1].Contains($dir) | Should Be $true
+    }
+    It '核对表存不进去：最后说出来' {
+        Mock Export-Report { throw '磁盘满了' }
+        Start-TestBatch @{} @() | Out-Null
+        ($script:Asked[-1] -like '*核对表没存成*磁盘满了*') | Should Be $true
     }
     It '100 读不清，看一眼确认后继续' {
         Start-TestBatch @{ unclear = @($true) } @('Yes') | Should Be "$one $two $save"

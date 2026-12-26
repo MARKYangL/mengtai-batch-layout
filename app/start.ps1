@@ -1,10 +1,13 @@
 ﻿# 启动器：检查 GitHub 新版本（有就更新）→ 整理安装文件夹 → 打开程序。连不上网就直接用现有版本。
 # 安装文件夹里只留：蒙泰批量排版.exe、使用说明.txt、隐藏的 app 文件夹。
+# -UpdateNow：程序自己要求更新后重开（设置里选了「只手动」也更新）。
+param([switch]$UpdateNow)
 $ErrorActionPreference = 'Stop'
 $app = $PSScriptRoot                         # ...\<安装文件夹>\app
 $base = Split-Path -Parent $app              # ...\<安装文件夹>
 $repoZip = 'https://codeload.github.com/MARKYangL/mengtai-batch-layout/zip/refs/heads/main'
 $exe = Join-Path $base '蒙泰批量排版.exe'
+$dataDir = Join-Path $env:APPDATA 'mengtai_batch'   # settings, shared with src\Update.ps1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Namespace MtStart -Name Console -MemberDefinition @'
@@ -26,6 +29,12 @@ function Copy-Tree([string]$from, [string]$to, [string[]]$skip = @()) {
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
     }
+}
+
+# The setting made in the window. Anything but 'manual' means: look when the tool opens.
+function Test-WantUpdate([string]$dir, [bool]$now) {
+    if ($now) { return $true }
+    try { return ([System.IO.File]::ReadAllText((Join-Path $dir 'update_mode.txt')).Trim() -ne 'manual') } catch { return $true }
 }
 
 $script:Updated = $false
@@ -50,7 +59,7 @@ function Update-Tool {
         $backup = Join-Path $app '_backup'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
         Copy-Tree $app $backup @('_backup\*')
-        Copy-Tree $newApp $app
+        try { Copy-Tree $newApp $app } catch { Copy-Tree $backup $app; throw }   # never leave half of a new version
         $guide = Join-Path $src '使用说明.txt'
         if (Test-Path -LiteralPath $guide) { Copy-Item -LiteralPath $guide -Destination (Join-Path $base '使用说明.txt') -Force }
         $script:Updated = $true
@@ -102,7 +111,7 @@ static class MengtaiLauncher {
     $sc.Save()
 }
 
-try { Update-Tool } catch { }
+if (Test-WantUpdate $dataDir $UpdateNow) { try { Update-Tool } catch { } }
 try { Install-Launcher } catch { Show-Problem "生成桌面启动图标失败：$($_.Exception.Message)" }
 try { Clear-OldLayout } catch { }
 
@@ -118,6 +127,8 @@ $code = Start-Main
 $backup = Join-Path $app '_backup'
 if ($script:Updated -and $code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 20 -and (Test-Path -LiteralPath $backup)) {
     $first = $script:MainOutput
+    # Remembered, so the hourly update does not put the same version back by itself.
+    try { if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }; Copy-Item -LiteralPath (Join-Path $app 'version.txt') -Destination (Join-Path $dataDir 'bad_version.txt') -Force } catch { }
     Copy-Tree $backup $app
     Show-Problem ("新版本打不开，已经退回上一个版本，点确定继续用旧版。`n请把这个窗口拍照发给开发者：`n`n" + (Get-Tail $first))
     $code = Start-Main

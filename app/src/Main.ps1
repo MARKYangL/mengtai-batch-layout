@@ -15,11 +15,13 @@ Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll
 . (Join-Path $PSScriptRoot 'DtpNames.ps1')
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
+. (Join-Path $PSScriptRoot 'Update.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
 $script:GroupDir = $null
 $script:Running = $false
+$script:Busy = $false   # from the press of the start button until the last file is saved
 
 $statusText = @{ ok = '正常'; warn = '有残留图片'; error = '缺 PSD'; empty = '没有 PSD'; nonumber = '无编号' }
 
@@ -55,6 +57,7 @@ function New-Text([string]$text, $font, $color) {
 $version = ''
 $verFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'version.txt'
 if (Test-Path -LiteralPath $verFile) { $version = (Get-Content -LiteralPath $verFile -Raw).Trim() }
+$script:AppVersion = $version
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = '蒙泰批量排版'
@@ -69,8 +72,10 @@ if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Dra
 $lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,22'
 $txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
 $txtDir.Size = New-Object System.Drawing.Size(640, 20); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
-$btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '790,26'; $btnPick.Anchor = 'Top,Right'
-$btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '906,26'; $btnRefresh.Anchor = 'Top,Right'
+$btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '710,26'; $btnPick.Anchor = 'Top,Right'
+$btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
+$btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
+$lnkNew = New-TextLink '有新版，点这里更新'; $lnkNew.Font = $smallFont; $lnkNew.Location = '768,62'; $lnkNew.Anchor = 'Top,Right'; $lnkNew.Visible = $false
 $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
 
 # List card
@@ -146,7 +151,7 @@ $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stoppin
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
 $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
@@ -241,6 +246,12 @@ function Get-DayFolder {
     return Join-Path $base ('{0}.{1}' -f $d.Month, $d.Day)
 }
 
+# Check tables have a folder of their own beside the day folders: Desktop\当天打印文件\核对表\<month>.<day>.
+function Get-ReportFolder {
+    $day = Get-DayFolder
+    return Join-Path (Join-Path (Split-Path -Parent $day) '核对表') (Split-Path -Leaf $day)
+}
+
 function Update-SuggestedName {
     $nums = @(Get-CheckedRows | ForEach-Object { $_.Tag.Number })
     if ($nums.Count -eq 0 -or -not $script:GroupDir) { $txtName.Text = ''; return }
@@ -317,7 +328,9 @@ function Export-Report($rows) {
         $records = @($records) + [PSCustomObject]@{ '文件夹' = '跳过的编号'; 'PSD数' = ''; '蒙泰总图片数' = ''; '蒙泰总份数' = ''; '残留图片' = ''; '缺PSD' = ''; '结果' = ($skipped -join ', ') }
     }
     $name = $txtName.Text; if (-not $name) { $name = 'report' }
-    $path = Join-Path $script:GroupDir ('核对表_{0}_{1}.csv' -f $name, (Get-Date -Format 'yyyyMMdd_HHmm'))
+    $dir = Get-ReportFolder
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $path = Join-Path $dir ('核对表_{0}_{1}.csv' -f $name, (Get-Date -Format 'yyyyMMdd_HHmm'))
     $records | Export-Csv -LiteralPath $path -NoTypeInformation -Encoding UTF8
     return $path
 }
@@ -440,16 +453,91 @@ function Start-Batch {
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
     }
-    $path = $null
-    try { $path = Export-Report $rows } catch { $lblStatus.Text = "核对表保存失败：$($_.Exception.Message)" }
+    $path = $null; $reportError = $null
+    try { $path = Export-Report $rows } catch { $reportError = $_.Exception.Message }
     $msg = "完成 $done / $($rows.Count) 个文件夹。" + $saveMsg
     if ($runError) { $msg += "`n出错：$runError" }
     if ($path) { $msg += "`n核对表：$path" }
+    if ($reportError) { $msg += "`n核对表没存成：$reportError" }
     $lblStatus.Text = $msg; $lblStatus.ForeColor = $(if ($runError -or $done -lt $rows.Count) { $errInk } else { $ink })
     Update-SuggestedName
     Update-Summary
     Show-Info $msg
 }
+
+# ---------- updates (when to look is decided in Update.ps1) ----------
+function Show-NewVersion {
+    $lnkNew.Visible = [bool]$script:NewVersion
+    if ($lblStatus.Text -eq '正在检查更新…') { $lblStatus.Text = '' }
+}
+
+function Get-ReopenState {
+    $rows = @($grid.Rows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = [string]$_.Cells['result'].Value } })
+    return @{
+        Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
+        Tpf = $chkTpf.Checked; Prn = $chkPrn.Checked; Method = $cmbMethod.SelectedIndex; Minimized = ($form.WindowState -eq 'Minimized')
+    }
+}
+
+# Closes the tool; app\start.ps1 puts the new version in place and opens it again (or the old one when that fails).
+function Restart-ForUpdate {
+    if ($script:Busy) { return }
+    $start = Join-Path (Split-Path -Parent $PSScriptRoot) 'start.ps1'
+    try {
+        Save-Reopen (Get-ReopenState)
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -UpdateNow' -f $start)
+    } catch {
+        Clear-Reopen; $script:NewVersion = ''; Show-NewVersion
+        Show-Info "没法自己重开：$($_.Exception.Message)`n`n关掉程序再打开就会更新。"
+        return
+    }
+    $form.Close()
+}
+
+# After an update: the same folder, ticks, results, name and switches as before.
+function Restore-Reopen {
+    $s = Read-Reopen
+    Clear-Reopen
+    if ($null -eq $s) { return }
+    $chkTpf.Checked = [bool]$s.Tpf; $chkPrn.Checked = [bool]$s.Prn; $cmbMethod.SelectedIndex = [int]$s.Method
+    if ($s.Folder -and (Test-Path -LiteralPath $s.Folder)) {
+        Import-GroupFolder $s.Folder
+        $old = @{}; foreach ($r in @($s.Rows)) { $old[$r.Path] = $r }
+        foreach ($row in $grid.Rows) {
+            $r = $old[$row.Tag.Path]
+            if ($null -eq $r -or $row.Tag.Status -eq 'nonumber') { continue }
+            $row.Cells['pick'].Value = [bool]$r.Pick
+            if ($r.Result) { Set-RowResult $row $r.Result }
+        }
+        Update-Summary
+        $txtName.Text = $s.Name
+    }
+    $lblStatus.Text = $(if ($s.From -ne $script:AppVersion) { "已更新到 $($script:AppVersion)。" } else { "这次没更新成，还是原来的版本 $($script:AppVersion)，照常能用。" })
+    if ($s.Minimized) { $form.WindowState = 'Minimized' }
+}
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$menu.Font = $uiFont
+$menuTitle = $menu.Items.Add('什么时候检查更新'); $menuTitle.Enabled = $false
+foreach ($m in $script:UpdateModes) {
+    $item = $menu.Items.Add($m[1]); $item.Tag = $m[0]
+    $item.Add_Click({
+        try { Set-UpdateMode $this.Tag } catch { Show-Info "设置没存上：$($_.Exception.Message)" }
+    })
+}
+[void]$menu.Items.Add('-')
+$menuCheck = $menu.Items.Add('检查更新')
+$menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
+$menu.Add_Opening({ $now = Get-UpdateMode; foreach ($i in $menu.Items) { if ($i.Tag) { $i.Checked = ($i.Tag -eq $now) } } })
+$btnSettings.Add_Click({ if (-not $script:Busy) { $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft) } })
+$lnkNew.Add_LinkClicked({ Restart-ForUpdate })
+
+# CanFocus is false while a message or folder window of ours is open.
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 1000
+$timer.Add_Tick({ try { Invoke-UpdateTick ((-not $script:Busy) -and $form.CanFocus) } catch { } })
+$form.Add_Shown({ try { Restore-Reopen } catch { }; $timer.Start() })
+$form.Add_FormClosed({ $timer.Stop() })
 
 # ---------- events ----------
 $btnPick.Add_Click({
@@ -474,7 +562,8 @@ $lnkUnsent.Add_LinkClicked({
 })
 $btnStart.Add_Click({
     $script:PixelMode = [MtWin]::EnterRealPixels()
-    try { Start-Batch } finally { [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
+    $script:Busy = $true   # no update until everything is saved
+    try { Start-Batch } finally { $script:Busy = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
 })
 $btnStop.Add_Click({ $script:StopRequested = $true })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.CommitEdit('CurrentCellChange') } })
