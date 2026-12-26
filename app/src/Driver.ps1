@@ -1,18 +1,20 @@
-﻿# Drives the Mengtai auto-layout window. Needs Win32.ps1, Ocr.ps1, DragDrop.ps1, TitleParse.ps1 first.
+﻿# Drives the Mengtai auto-layout window. Needs Win32.ps1, Ocr.ps1, DragDrop.ps1, TitleParse.ps1, ImageCheck.ps1, Locate.ps1 first.
 
-# Positions relative to the window's visible top-left corner (measured 2026-12-21 at 1920x1080).
+# Positions relative to the window's visible top-left corner, measured 2026-12-21 at 100% display scaling.
+# They are multiplied by $script:Scale. The buttons themselves are looked up in a picture of the window;
+# their positions here are only used on a 100% PC when the picture does not show them.
 $script:Layout = @{
     Plus     = @(19, 53)    # green +
     Delete   = @(60, 53)    # red X
     Send     = @(102, 53)   # 3rd paper plane, "发送到蒙泰"
     ListRow  = @(414, 79)   # first row of the file list (name column)
     ListDrop = @(414, 200)  # where dragged files are dropped
+    DragFrom = @(560, 590)  # empty bottom-right corner of the list, where a drag starts
     Title    = @(34, 0, 530, 30)
-    FirstRow = @(320, 72, 140, 18)  # name cell of the first list row; blank when the list is empty
-    SecondRow = @(320, 94, 140, 18) # name cell of the second row
-    SecondRowBg = @(640, 103)       # empty spot in the second row, blue when the row is selected
+    Names    = @(320, 70, 140, 80)  # name cells of the first rows, below the text of the list header
     Settings = @(4, 130, 256, 395)  # left settings panel (算法 ... 版内分组文字描述)
 }
+$script:Scale = 1.0                 # display scaling of this PC, set by Update-LayoutScale
 $script:AddMethod = 'Drop'          # 'Drop' or 'Dialog'
 $script:BaselineSize = $null
 $script:StopRequested = $false
@@ -30,6 +32,7 @@ function Set-LayoutBaseline {
     $h = Find-LayoutWindow
     if ($h -eq [IntPtr]::Zero) { throw '找不到"蒙泰自动排版系统"窗口，请先打开它。' }
     $script:BaselineSize = (Get-WindowBounds $h).Size
+    Update-LayoutScale
 }
 
 function Assert-LayoutReady {
@@ -46,10 +49,70 @@ function Assert-LayoutReady {
     return $h
 }
 
+# A measured rectangle in pixels of this PC, cut off at the window edge.
+function Get-LayoutRegion([string]$name) {
+    $r = $script:Layout[$name]; $s = $script:Scale
+    $size = (Get-WindowBounds (Find-LayoutWindow)).Size
+    $x = [int]($r[0] * $s); $y = [int]($r[1] * $s)
+    $w = [Math]::Max(1, [Math]::Min([int]($r[2] * $s), $size.Width - $x))
+    $h = [Math]::Max(1, [Math]::Min([int]($r[3] * $s), $size.Height - $y))
+    return New-Object System.Drawing.Rectangle $x, $y, $w, $h
+}
+
+function Get-ToolbarImage {
+    $h = Assert-LayoutReady
+    $size = (Get-WindowBounds $h).Size
+    return Get-WindowImage $h (New-Object System.Drawing.Rectangle 0, 0, ([int]($size.Width / 2)), ([int]($size.Height / 3))) 'Screen'
+}
+
+# Display scaling: from the distance between the buttons, or what Windows reports when they are not found
+# (with an empty list some buttons can be grey).
+function Update-LayoutScale {
+    $script:Scale = Get-SystemScale
+    $img = Get-ToolbarImage
+    try { $bar = Find-LayoutToolbar $img } finally { $img.Dispose() }
+    if ($bar) { $script:Scale = ConvertTo-LayoutScale $bar.Pitch }
+}
+
+# Saves a picture on the desktop so the problem can be looked at. Returns its name.
+function Save-ProblemPicture([System.Drawing.Bitmap]$bmp) {
+    $name = 'mengtai_problem_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '.png'
+    $bmp.Save((Join-Path ([Environment]::GetFolderPath('Desktop')) $name))
+    return $name
+}
+
+function Stop-NotFound([IntPtr]$h, [string]$what) {
+    $img = Get-WindowImage $h ([System.Drawing.Rectangle]::Empty) 'Screen'
+    try { $file = Save-ProblemPicture $img } finally { $img.Dispose() }
+    throw "认不出排版窗口里的$what，没有点。（这台电脑显示缩放 $([int]($script:Scale * 100))%）截图在桌面：$file"
+}
+
+# Where to click, relative to the window. Looks at the window right before every click.
+function Get-LayoutPoint([string]$name) {
+    $fixed = $script:Layout[$name]
+    for ($try = 1; $try -le 5; $try++) {
+        $h = Assert-LayoutReady
+        if ($name -eq 'ListRow') {
+            $rows = Get-LayoutRows
+            if ($rows.Count -gt 0) { return @([int]($fixed[0] * $script:Scale), $rows[0]) }
+        } else {
+            $img = Get-ToolbarImage
+            try { $bar = Find-LayoutToolbar $img } finally { $img.Dispose() }
+            if ($bar) {
+                $script:Scale = ConvertTo-LayoutScale $bar.Pitch
+                if ($name -ne 'Send' -or $bar.SendSeen -or $script:Scale -eq 1) { return $bar[$name] }
+            }
+        }
+        if ($script:Scale -eq 1) { return $fixed }
+        Start-Sleep -Milliseconds 300   # the window may still be drawing
+    }
+    Stop-NotFound $h (@{ Plus = '绿色加号'; Delete = '红叉'; Send = '【发送】按钮'; ListRow = '文件列表第一行' }[$name])
+}
+
 function Invoke-LayoutClick([string]$name) {
+    $p = Get-LayoutPoint $name
     $h = Assert-LayoutReady
     $b = Get-WindowBounds $h
-    $p = $script:Layout[$name]
     $x = $b.X + $p[0]; $y = $b.Y + $p[1]
     if ([MtWin]::RootAt($x, $y) -ne $h) { throw "要点的位置（$name）被别的窗口挡住了，或不在屏幕上，没有点。" }
     $old = [System.Windows.Forms.Cursor]::Position
@@ -58,10 +121,22 @@ function Invoke-LayoutClick([string]$name) {
     [System.Windows.Forms.Cursor]::Position = $old
 }
 
+# Middle (y, relative to the window) of the first rows of the file list; empty when the list is empty.
+# The header can be higher on another PC (its text wraps), so the rows are searched, not assumed.
+function Get-LayoutRows {
+    $h = Assert-LayoutReady
+    $r = Get-LayoutRegion 'Names'
+    $img = Get-WindowImage $h $r 'Screen'
+    try { $lines = Find-TextLines $img $script:Scale $r.Y } finally { $img.Dispose() }
+    if ($lines.Count -eq 0 -or $lines[0] -gt 115 * $script:Scale) { return , @() }
+    return , $lines
+}
+
 function Get-LayoutSettingsImage {
     $h = Assert-LayoutReady
-    $s = $script:Layout.Settings
-    return Get-WindowImage $h (New-Object System.Drawing.Rectangle $s[0], $s[1], $s[2], $s[3]) 'Print'
+    # 'Print' can come back unscaled on a scaled display, so take the picture from the screen there.
+    $method = $(if ($script:Scale -eq 1) { 'Print' } else { 'Screen' })
+    return Get-WindowImage $h (Get-LayoutRegion 'Settings') $method
 }
 
 # Start of a run: forget the old picture. The panel greys some buttons while the list has files,
@@ -89,17 +164,12 @@ function Assert-LayoutSettingsUnchanged {
 
 function Read-LayoutTitle {
     $h = Assert-LayoutReady
-    $t = $script:Layout.Title
-    $img = Get-WindowImage $h (New-Object System.Drawing.Rectangle $t[0], $t[1], $t[2], $t[3]) 'Screen'
+    $img = Get-WindowImage $h (Get-LayoutRegion 'Title') 'Screen'
     try { $text = Read-ImageText $img } finally { $img.Dispose() }
     $r = ConvertFrom-TitleText $text
     $r.Text = $text
     # With an empty list the title shows no count (and OCR often reads nothing), so look at the first row.
-    if ($null -eq $r.Images) {
-        $fr = $script:Layout.FirstRow
-        $row = Get-WindowImage $h (New-Object System.Drawing.Rectangle $fr[0], $fr[1], $fr[2], $fr[3]) 'Screen'
-        try { if (-not (Test-ImageHasText $row)) { $r.Images = 0 } } finally { $row.Dispose() }
-    }
+    if ($null -eq $r.Images -and (Get-LayoutRows).Count -eq 0) { $r.Images = 0 }
     return $r
 }
 
@@ -147,9 +217,13 @@ function Add-FilesToLayout([string[]]$paths, [string]$folder) {
         return
     }
     $h = Assert-LayoutReady
-    $d = $script:Layout.ListDrop
+    $s = $script:Scale
+    $to = $script:Layout.ListDrop; $from = $script:Layout.DragFrom
+    $size = (Get-WindowBounds $h).Size
+    $dropAt = New-Object System.Drawing.Point ([int]($to[0] * $s)), ([int]($to[1] * $s))
+    $dragFrom = New-Object System.Drawing.Point ([Math]::Min([int]($from[0] * $s), $size.Width - 90)), ([Math]::Min([int]($from[1] * $s), $size.Height - 60))
     $old = [System.Windows.Forms.Cursor]::Position
-    try { $ok = Invoke-FileDrop @($folder) $h (New-Object System.Drawing.Point $d[0], $d[1]) }
+    try { $ok = Invoke-FileDrop @($folder) $h $dropAt $dragFrom }
     finally { [System.Windows.Forms.Cursor]::Position = $old }
     if (-not $ok) { throw '拖放没有被排版窗口接收。' }
 }
@@ -177,13 +251,13 @@ function Wait-LayoutSuccess([int]$timeoutMs = 15000) {
 # True when Ctrl+A took effect: the second row is selected, or there is no second row.
 function Test-LayoutAllSelected {
     $h = Assert-LayoutReady
-    $sr = $script:Layout.SecondRow
-    $img = Get-WindowImage $h (New-Object System.Drawing.Rectangle $sr[0], $sr[1], $sr[2], $sr[3]) 'Screen'
-    try { $hasSecond = Test-ImageHasText $img } finally { $img.Dispose() }
-    if (-not $hasSecond) { return $true }
-    $p = $script:Layout.SecondRowBg
-    $px = Get-WindowImage $h (New-Object System.Drawing.Rectangle $p[0], $p[1], 1, 1) 'Screen'
-    try { return (Test-ColorSelected $px.GetPixel(0, 0)) } finally { $px.Dispose() }
+    $rows = Get-LayoutRows
+    if ($rows.Count -eq 0) { return ($script:Scale -eq 1) }
+    if ($rows.Count -eq 1) { return $true }
+    $n = Get-LayoutRegion 'Names'
+    $half = [int](7 * $script:Scale)
+    $img = Get-WindowImage $h (New-Object System.Drawing.Rectangle $n.X, ($rows[1] - $half), $n.Width, (2 * $half)) 'Screen'
+    try { return (Test-RowSelected $img) } finally { $img.Dispose() }
 }
 
 # Click a row, Ctrl+A until everything is selected, then the red X. Never presses X with only one row selected.

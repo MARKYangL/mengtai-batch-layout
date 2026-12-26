@@ -37,7 +37,8 @@ function Get-OcrEngine {
 
 function Read-ImageText([System.Drawing.Bitmap]$bmp) {
     $engine = Get-OcrEngine
-    $big = New-Object System.Drawing.Bitmap ($bmp.Width * 2), ($bmp.Height * 2)
+    $k = [Math]::Min(2.0, 2400.0 / $bmp.Width)   # Windows refuses pictures wider than about 2600
+    $big = New-Object System.Drawing.Bitmap ([int]($bmp.Width * $k)), ([int]($bmp.Height * $k))
     $g = [System.Drawing.Graphics]::FromImage($big)
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.DrawImage($bmp, 0, 0, $big.Width, $big.Height)

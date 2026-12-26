@@ -8,6 +8,7 @@ Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll
 . (Join-Path $PSScriptRoot 'DragDrop.ps1')
 . (Join-Path $PSScriptRoot 'TitleParse.ps1')
 . (Join-Path $PSScriptRoot 'ImageCheck.ps1')
+. (Join-Path $PSScriptRoot 'Locate.ps1')
 . (Join-Path $PSScriptRoot 'Scan.ps1')
 . (Join-Path $PSScriptRoot 'Driver.ps1')
 . (Join-Path $PSScriptRoot 'DtpNames.ps1')

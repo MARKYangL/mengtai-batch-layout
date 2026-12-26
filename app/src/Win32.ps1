@@ -197,7 +197,7 @@ public static class MtWin {
     // Presses the mouse on a small window of ours, then a background thread carries the
     // cursor to (tx,ty) and releases. Must be called on an STA thread.
     // Returns "Blocked" when another window covers the drop point; the drag is then cancelled.
-    public static string DropFiles(string[] paths, IntPtr target, int tx, int ty) {
+    public static string DropFiles(string[] paths, IntPtr target, int tx, int ty, int fx, int fy) {
         // Build the drag data before touching the mouse, so a failure here presses nothing.
         var toFree = new List<IntPtr>();
         DataObject data;
@@ -211,8 +211,7 @@ public static class MtWin {
         f.BackColor = System.Drawing.Color.Orange;
         // Start point: empty bottom-right corner of the file list, so the whole drag stays inside the list
         // and never passes over the settings on the left.
-        int[] wb = Bounds(target);
-        f.Bounds = new System.Drawing.Rectangle(wb[0] + 560, wb[1] + 590, 60, 30);
+        f.Bounds = new System.Drawing.Rectangle(fx, fy, 60, 30);
         f.Show();
         Application.DoEvents();
         int sx = f.Left + 30, sy = f.Top + 15;
@@ -261,6 +260,12 @@ public static class MtWin {
 
 function Find-LayoutWindow {
     return [MtWin]::FindTopByClass('Maintop Auto Layout')
+}
+
+# Display scaling Windows reports for the main screen: 1 = 100%, 1.25 = 125%.
+function Get-SystemScale {
+    $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+    try { return [Math]::Round($g.DpiX / 96.0, 2) } finally { $g.Dispose() }
 }
 
 function Get-WindowBounds([IntPtr]$h) {
