@@ -14,7 +14,7 @@ function Find-DtpMain {
 function Get-DtpDocName { return Get-DocTitle ([MtWin]::TextOf((Find-DtpMain))) }
 
 # Waits for a visible dialog of the Mengtai main program; $match is a scriptblock given the window handle.
-function Wait-DtpDialog([scriptblock]$match, [string]$what, [int]$timeoutMs = 10000) {
+function Wait-DtpDialog([scriptblock]$match, [string]$what, [int]$timeoutMs = 30000) {
     $procId = [MtWin]::PidOf((Find-DtpMain))
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
@@ -45,8 +45,28 @@ function Invoke-DialogButton([IntPtr]$dlg, [string]$text) {
 
 function Set-FileNameBox([IntPtr]$dlg, [string]$path) {
     $edit = [MtWin]::GetDlgItem($dlg, 1152)
+    if ($edit -eq [IntPtr]::Zero) {   # newer style of the Windows save dialog: the box sits inside a combo box
+        $combo = [MtWin]::GetDlgItem($dlg, 1148)
+        if ($combo -ne [IntPtr]::Zero) { $edit = [MtWin]::FindChildByClass($combo, 'Edit') }
+    }
+    if ($edit -eq [IntPtr]::Zero) { $edit = [MtWin]::FindChildByClass($dlg, 'Edit') }
     if ($edit -eq [IntPtr]::Zero) { throw '保存窗口里找不到文件名输入栏。' }
-    [void][MtWin]::SetText($edit, $path)
+    for ($i = 1; $i -le 3; $i++) {
+        [void][MtWin]::SetText($edit, $path)
+        if ([MtWin]::TextOf($edit) -eq $path) { break }
+        Start-Sleep -Milliseconds 300
+    }
+}
+
+# Text of a box once the program answers again; a busy program answers nothing at first.
+function Read-BoxWhenReady([IntPtr]$box, [int]$timeoutMs = 60000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $text = [MtWin]::TextOf($box)
+        if ($text) { return $text }
+        Start-Sleep -Milliseconds 300
+    } while ($sw.ElapsedMilliseconds -lt $timeoutMs)
+    return ''
 }
 
 # 文件 → 存入指定文件 → full path → 保存. Refuses to overwrite.
@@ -59,7 +79,7 @@ function Save-DtpDocument([string]$tpfPath) {
     Wait-DialogGone $dlg '存入指定文件' 30000
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while (-not (Test-Path -LiteralPath $tpfPath)) {
-        if ($sw.ElapsedMilliseconds -gt 15000) { throw "保存后没有找到排版文件：$tpfPath" }
+        if ($sw.ElapsedMilliseconds -gt 60000) { throw "保存后没有找到排版文件：$tpfPath" }
         Start-Sleep -Milliseconds 300
     }
 }
@@ -74,12 +94,12 @@ function Export-DtpPrintFile([string]$prnPath) {
     Invoke-DialogButton $print '打印机设定'
     $setup = Wait-DtpDialog { param($h) [MtWin]::FindButton($h, '自动设置纸张') -ne [IntPtr]::Zero } '打印机设定'
     $sizeBox = [MtWin]::GetDlgItem($setup, 401)
-    $last = [MtWin]::TextOf($sizeBox)
+    $last = Read-BoxWhenReady $sizeBox
     $same = 0
     for ($i = 1; $i -le 6 -and $same -lt 2; $i++) {
         Invoke-DialogButton $setup '自动设置纸张'
         Start-Sleep -Milliseconds 900
-        $now = [MtWin]::TextOf($sizeBox)
+        $now = Read-BoxWhenReady $sizeBox
         if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
     }
     $script:LastPaperSize = $last

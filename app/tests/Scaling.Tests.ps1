@@ -12,16 +12,28 @@ using System;
 using System.Collections.Generic;
 public static class MtWin {
     public static int X, Y, W, H;
+    public static int[] Screen = { 0, 0, 1920, 1040 };
     public static List<int[]> Clicks = new List<int[]>();
     public static int CtrlACount;
-    public static int[] LastDrop;
+    public static int StolenFocus;
+    public static string Title = "";
+    public static long List = -1;
+    public static bool Covered;
     public static short GetAsyncKeyState(int vk) { return 0; }
     public static bool IsIconic(IntPtr h) { return false; }
-    public static IntPtr GetForegroundWindow() { return new IntPtr(1); }
-    public static void Activate(IntPtr h) { }
-    public static IntPtr RootAt(int x, int y) { return (x >= X && y >= Y && x < X + W && y < Y + H) ? new IntPtr(1) : IntPtr.Zero; }
+    public static bool IsZoomed(IntPtr h) { return false; }
+    public static IntPtr GetForegroundWindow() { return new IntPtr(StolenFocus > 0 ? 2 : 1); }
+    public static void Activate(IntPtr h) { if (StolenFocus > 0) StolenFocus--; }
+    public static IntPtr RootAt(int x, int y) {
+        bool screen = x >= Screen[0] && y >= Screen[1] && x < Screen[0] + Screen[2] && y < Screen[1] + Screen[3];
+        return (screen && x >= X && y >= Y && x < X + W && y < Y + H) ? new IntPtr(Covered ? 3 : 1) : IntPtr.Zero;
+    }
     public static void ClickAt(int x, int y) { Clicks.Add(new int[] { x - X, y - Y }); }
     public static void CtrlA() { CtrlACount++; }
+    public static int[] WorkArea(IntPtr h) { return Screen; }
+    public static void MoveBy(IntPtr h, int dx, int dy) { X += dx; Y += dy; }
+    public static string Caption(IntPtr h) { return Title; }
+    public static long ListCount(IntPtr h) { return List; }
 }
 "@
 }
@@ -30,11 +42,16 @@ public static class MtWin {
 $locate = Join-Path $PSScriptRoot '..\src\Locate.ps1'
 if (Test-Path -LiteralPath $locate) { . $locate }
 . (Join-Path $PSScriptRoot '..\src\Driver.ps1')
+. (Join-Path $PSScriptRoot '..\src\Steps.ps1')
+function Write-RunLog($text) { }
+function Set-RowResult($row, $text) { }
 
 # Scale: display scaling. Header: height of the list header at 100% (its text can wrap to more lines).
 function New-FakePc([double]$scale, [int]$header = 37, [int]$rows = 5, [double]$systemScale = 0) {
-    $script:Pc = @{ S = $scale; Header = $header; Rows = $rows; Selected = $false; Sent = 0; Deleted = 0; WrongDelete = 0; Missed = @()
-        HasToolbar = $true; ToolbarAfter = 0; RedGrey = $false; SystemScale = $(if ($systemScale) { $systemScale } else { $scale }) }
+    [MtWin]::Screen = @(0, 0, 3840, 2100); [MtWin]::StolenFocus = 0; [MtWin]::Title = ''; [MtWin]::List = -1; [MtWin]::Covered = $false
+    $script:StopRequested = $false; $script:Toolbar = $null
+    $script:Pc = @{ Log = @(); AfterSend = ''; Flash = 0; DropAdds = 0; S = $scale; Header = $header; Rows = $rows; Selected = $false; Sent = 0; Deleted = 0; WrongDelete = 0; Missed = @()
+        Texts = $null; TextAt = 0; HasToolbar = $true; ToolbarAfter = 0; RedGrey = $false; SystemScale = $(if ($systemScale) { $systemScale } else { $scale }) }
     [MtWin]::X = 300; [MtWin]::Y = 100
     [MtWin]::W = [int](704 * $scale); [MtWin]::H = [int](566 * $scale)
     [MtWin]::Clicks.Clear()
@@ -83,6 +100,15 @@ function New-FakePicture {
         if ($Pc.Selected) { $g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(205, 232, 255))), 268, $y, 400, 22) }
         $g.DrawString('C:\Users\Administrat...', $font, $black, 323, ($y + 3))
     }
+    # a settings button under the mouse is highlighted
+    $c = [System.Windows.Forms.Cursor]::Position
+    $mx = ($c.X - [MtWin]::X) / $s; $my = ($c.Y - [MtWin]::Y) / $s
+    if ($mx -gt 4 -and $mx -lt 260 -and $my -gt 130 -and $my -lt 525) { $g.FillRectangle([System.Drawing.Brushes]::Orange, 10, ([int]($my / 20) * 20), 120, 18) }
+    # what may look different after sending
+    if ($Pc.WasSent) {
+        if ($Pc.AfterSend -eq 'picture') { $g.FillRectangle([System.Drawing.Brushes]::Red, 60, 90, 90, 60); $g.FillRectangle([System.Drawing.Brushes]::Green, 160, 90, 90, 60) }
+        if ($Pc.AfterSend -eq 'tip') { $g.FillRectangle([System.Drawing.Brushes]::White, 40, 30, 200, 60) }
+    }
     $g.Dispose()
     return $bmp
 }
@@ -100,14 +126,16 @@ function Get-WindowImage([IntPtr]$h, [System.Drawing.Rectangle]$region, [string]
     return $bmp
 }
 # Like the real title: shows the count, 成功 after sending, and nothing readable when the list is empty.
-function Read-ImageText($bmp) {
-    if ($Pc.Sent -gt 0) { return '排版成功' }
+function Read-ImageText($bmp, [double]$zoom = 2, [switch]$contrast) {
+    if ($Pc.Texts) { $t = $Pc.Texts[[Math]::Min($Pc.TextAt, $Pc.Texts.Count - 1)]; $Pc.TextAt++; return $t }
+    if ($Pc.Flash -gt 0) { $Pc.Flash--; return '排版成功' }
     if ($Pc.Rows -eq 0) { return '' }
     return "蒙泰自动排版系统 (总图片数:$($Pc.Rows) 总份数:$($Pc.Rows))"
 }
 function Save-ProblemPicture($bmp) { $script:SavedPictures++; return 'test' }
 function Invoke-FileDrop([string[]]$paths, [IntPtr]$target, [System.Drawing.Point]$relPoint, [System.Drawing.Point]$from) {
-    [MtWin]::LastDrop = @($relPoint.X, $relPoint.Y, $from.X, $from.Y)
+    $Pc.LastDrop = @($relPoint.X, $relPoint.Y, $from.X, $from.Y)
+    $Pc.Rows += $Pc.DropAdds; $Pc.Selected = ($Pc.DropAdds -gt 0); $Pc.Log += "放$($Pc.DropAdds)"
     return $true
 }
 
@@ -115,8 +143,8 @@ function Invoke-FileDrop([string[]]$paths, [IntPtr]$target, [System.Drawing.Poin
 function Update-FakePc {
     foreach ($c in [MtWin]::Clicks) {
         $x = $c[0] / $Pc.S; $y = $c[1] / $Pc.S
-        if ($y -ge 36 -and $y -le 70 -and $x -ge 43 -and $x -le 78) { if ($Pc.Selected) { $Pc.Rows = 0; $Pc.Selected = $false; $Pc.Sent = 0; $Pc.Deleted++ } else { $Pc.WrongDelete++ } }
-        elseif ($y -ge 36 -and $y -le 70 -and $x -ge 85 -and $x -le 119) { $Pc.Sent++ }
+        if ($y -ge 36 -and $y -le 70 -and $x -ge 43 -and $x -le 78) { if ($Pc.Selected) { $Pc.Rows = 0; $Pc.Selected = $false; $Pc.WasSent = $false; $Pc.Deleted++; $Pc.Log += '清空' } else { $Pc.WrongDelete++ } }
+        elseif ($y -ge 36 -and $y -le 70 -and $x -ge 85 -and $x -le 119) { $Pc.Sent++; $Pc.WasSent = $true; $Pc.Flash = 4; $Pc.Log += "发送$($Pc.Rows)" }
         elseif ($y -ge (31 + $Pc.Header) -and $y -lt (31 + $Pc.Header + 22 * $Pc.Rows) -and $x -ge 268 -and $x -le 668) { $Pc.RowClicked = $true }
         else { $Pc.Missed += "$([int]$x),$([int]$y)" }
     }
@@ -160,7 +188,7 @@ Describe '不同缩放的电脑' {
             New-FakePc $case.S $case.H 0
             Set-LayoutBaseline
             Add-FilesToLayout @('a.psd') 'C:\x'
-            $d = [MtWin]::LastDrop
+            $d = $Pc.LastDrop
             foreach ($i in 0, 2) {
                 ($d[$i] -gt 268 * $case.S -and $d[$i] -lt 704 * $case.S) | Should Be $true
                 ($d[$i + 1] -gt 86 * $case.S -and $d[$i + 1] -lt 566 * $case.S) | Should Be $true
@@ -200,5 +228,145 @@ Describe '认不出按钮时' {
         New-FakePc 1.25 54 0; $Pc.RedGrey = $true
         Set-LayoutBaseline
         (Read-LayoutTitle).Images | Should Be 0
+    }
+}
+
+Describe '核对数量' {
+    function T($n) { return "蒙泰自动排版系统 (总图片数:$n 总份数:$n)" }
+    It '100 被读成 IOO：换几种读法后算对上' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Texts = @((T 'IOO'))
+        (Wait-LayoutCount 100 300).State | Should Be 'match'
+    }
+    It '第一种读法不行，别的读法读清楚了' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Texts = @((T '1開'), (T '1開'), (T '100'), (T '1開'))
+        (Wait-LayoutCount 100 300).State | Should Be 'match'
+    }
+    It '一直读不清：报读不清，不算对上' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Texts = @((T '1開'))
+        $r = Wait-LayoutCount 100 300
+        "$($r.State) $($r.Images)" | Should Be 'unclear '
+    }
+    It '真的少一个文件：报数量不一样' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Texts = @((T '99'))
+        $r = Wait-LayoutCount 100 300
+        "$($r.State) $($r.Images)" | Should Be 'differs 99'
+    }
+    It '少一个而且读成字母（IO9 对 110）：也不算对上' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Texts = @((T 'IO9'))
+        (Wait-LayoutCount 110 300).State | Should Be 'differs'
+    }
+}
+
+Describe '整套流程连着跑' {
+    # Runs folders through all steps without a person. Returns what the fake program received, in order.
+    function Invoke-Run([int[]]$counts) {
+        Set-LayoutBaseline; Save-LayoutSettings
+        $script:AddMethod = 'Drop'
+        foreach ($n in $counts) {
+            $Pc.DropAdds = $n
+            $f = [PSCustomObject]@{ Name = "GOFO-$n"; Path = "C:\x\$n"; PsdCount = $n; PsdFiles = @() }
+            $failed = Invoke-FolderSteps ([PSCustomObject]@{ Tag = $f }) 0
+            if ($failed -ge 0) { $Pc.Log += "停在$($script:LastStepName)：$($script:LastError)"; break }
+        }
+        return ($Pc.Log -join ' ')
+    }
+    $good = '放61 发送61 清空 放100 发送100 清空 放1 发送1 清空'
+    foreach ($s in 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0) {
+        foreach ($after in '', 'picture', 'tip') {
+            It "缩放 $([int]($s * 100))%，发送后画面$(if ($after) { "多出东西（$after）" } else { '不变' })：三个文件夹从头到尾" {
+                New-FakePc $s 54 0; $Pc.AfterSend = $after
+                Invoke-Run @(61, 100, 1) | Should Be $good
+            }
+        }
+    }
+    It '列表空的时候红叉是灰的' {
+        New-FakePc 1.25 54 0; $Pc.RedGrey = $true; Set-LayoutBaseline
+        $script:Scale | Should Be 1.25
+    }
+    It '放在左边第二块屏幕（坐标是负数），两块屏幕缩放不同' {
+        New-FakePc 1.5 37 0 1.5; [MtWin]::Screen = @(-2560, -200, 2560, 1400); [MtWin]::X = -2000; [MtWin]::Y = -100
+        Invoke-Run @(61, 100, 1) | Should Be $good
+    }
+    It '1366x768 小屏幕，窗口有一半在屏幕外：先移回来' {
+        New-FakePc 1.0 37 0; [MtWin]::Screen = @(0, 0, 1366, 728); [MtWin]::X = 1000; [MtWin]::Y = 400
+        Invoke-Run @(61, 100, 1) | Should Be $good
+        "$([MtWin]::X + [MtWin]::W) $([MtWin]::Y + [MtWin]::H)" | Should Be '1366 728'
+    }
+    It '窗口比屏幕还高：起拖点还在屏幕里' {
+        New-FakePc 1.5 37 0; [MtWin]::Screen = @(0, 0, 1366, 728); [MtWin]::X = 200; [MtWin]::Y = 0
+        Invoke-Run @(61, 100, 1) | Should Be $good
+        ($Pc.LastDrop[3] -lt 700) | Should Be $true
+    }
+    It '中途别的程序抢到前面：等一下拿回来' {
+        New-FakePc 1.25 54 0; Set-LayoutBaseline; [MtWin]::StolenFocus = 3
+        (Assert-LayoutReady) | Should Be ([IntPtr]1)
+    }
+    It '按钮被别的窗口盖住：不点' {
+        New-FakePc 1.25 54 5; Set-LayoutBaseline; [MtWin]::Covered = $true
+        $msg = ''; try { Invoke-LayoutClick 'Send' } catch { $msg = $_.Exception.Message }
+        ($msg -like '*挡住*') | Should Be $true
+        [MtWin]::Clicks.Count | Should Be 0
+    }
+    It '鼠标停在设置区上：不会误报设置变了' {
+        New-FakePc 1.25 54 3; Set-LayoutBaseline; Save-LayoutSettings
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 350, 400
+        Assert-LayoutSettingsUnchanged
+        [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 350, 500
+        { Assert-LayoutSettingsUnchanged } | Should Not Throw
+    }
+    It '列表已经手动清空：清空这一步直接通过' {
+        New-FakePc 1.25 54 0; Set-LayoutBaseline
+        Clear-LayoutList
+        "$($Pc.Missed.Count) $($Pc.WrongDelete)" | Should Be '0 0'
+    }
+    It '窗口标题能直接拿到文字时，不靠识别' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        [MtWin]::Title = '蒙泰自动排版系统 (总图片数:100 总份数:100)'; $Pc.Texts = @('乱码')
+        (Wait-LayoutCount 100 300).State | Should Be 'match'
+    }
+}
+
+Describe '少文件' {
+    It '少放了一个文件：停住，不发送' {
+        New-FakePc 1.25 54 0
+        Set-LayoutBaseline; Save-LayoutSettings
+        $Pc.DropAdds = 99
+        $f = [PSCustomObject]@{ Name = 'x'; Path = 'C:\x'; PsdCount = 100; PsdFiles = @() }
+        Mock Wait-LayoutCount { Read-LayoutCount $expected }
+        Invoke-FolderSteps ([PSCustomObject]@{ Tag = $f }) 0 | Should Be 1
+        "$($script:CountUnclear) $($Pc.Sent)" | Should Be 'False 0'
+        (Get-StepQuestion 1 $f).Buttons | Should Be 'RetryCancel'
+    }
+}
+
+Describe 'Get-StepQuestion' {
+    $f = [PSCustomObject]@{ PsdCount = 100 }
+    It '读不清时可以看一眼确认后继续' {
+        $script:CountUnclear = $true
+        $q = Get-StepQuestion 1 $f
+        "$($q.Yes) $($q.No) $($q.Confirmed)" | Should Be '2 1 True'
+        $script:CountUnclear = $false
+    }
+    It '手动发送过就去清空，不会再发一次' { (Get-StepQuestion 2 $f).Yes | Should Be 4; (Get-StepQuestion 3 $f).Yes | Should Be 4 }
+}
+
+Describe 'Get-MiniSpot' {
+    function Rect($x, $y, $w, $h) { return New-Object System.Drawing.Rectangle $x, $y, $w, $h }
+    $size = New-Object System.Drawing.Size 446, 140
+    It '放在不碰排版窗口的角上' {
+        foreach ($c in @(@(990, 120, 880, 708), @(0, 0, 880, 708), @(500, 200, 704, 566))) {
+            $l = Rect $c[0] $c[1] $c[2] $c[3]
+            $p = Get-MiniSpot (Rect 0 0 1920 1020) $l $size 1.0
+            (Rect $p.X $p.Y 446 140).IntersectsWith($l) | Should Be $false
+        }
+    }
+    It '排版窗口最大化：只放在用不到的地方' {
+        $p = Get-MiniSpot (Rect 0 0 1920 1040) (Rect 0 0 1920 1040) $size 1.0
+        $null -eq $p | Should Be $true
     }
 }

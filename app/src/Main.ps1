@@ -11,6 +11,7 @@ Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll
 . (Join-Path $PSScriptRoot 'Locate.ps1')
 . (Join-Path $PSScriptRoot 'Scan.ps1')
 . (Join-Path $PSScriptRoot 'Driver.ps1')
+. (Join-Path $PSScriptRoot 'Steps.ps1')
 . (Join-Path $PSScriptRoot 'DtpNames.ps1')
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
@@ -147,6 +148,24 @@ $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMet
 
 $form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $lblVer, $cardList, $cardRun))
 
+# Letters grow with the display scaling, the boxes around them do not by themselves.
+$uiScale = Get-SystemScale
+if ($uiScale -gt 1) { foreach ($n in @('left', 'miss')) { $grid.Columns[$n].Width = [int]($grid.Columns[$n].Width * $uiScale) } }
+if ($uiScale -ge 1.4) {
+    try {
+        $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
+        $form.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale))
+        foreach ($n in @('pick', 'num', 'name', 'psd', 'state')) { $grid.Columns[$n].Width = [int]($grid.Columns[$n].Width * $uiScale) }
+        $grid.RowTemplate.Height = [int](36 * $uiScale); $grid.ColumnHeadersHeight = [int](34 * $uiScale)
+    } catch { }
+}
+# Never larger than the screen.
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+if ($form.Width -gt $wa.Width -or $form.Height -gt $wa.Height) {
+    $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
+    $form.Size = New-Object System.Drawing.Size ([Math]::Min($form.Width, $wa.Width)), ([Math]::Min($form.Height, $wa.Height))
+}
+
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
 $mini.FormBorderStyle = 'FixedToolWindow'; $mini.Text = '蒙泰批量排版'; $mini.TopMost = $true; $mini.ShowInTaskbar = $false
@@ -159,26 +178,22 @@ $miniHint = New-Text '运行中别动鼠标键盘，按 Esc 也能停止' $small
 $miniStop = New-FlatButton '停止' $false; $miniStop.Width = 76; $miniStop.Location = '348,62'
 $miniStop.Add_Click({ $script:StopRequested = $true; $miniText.Text = '正在停止…' })
 $mini.Controls.AddRange(@($miniText, $miniBar, $miniHint, $miniStop))
+if ($uiScale -ge 1.4) { try { $mini.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale)) } catch { } }
 
-# Puts the small window in a screen corner that does not overlap the auto-layout window.
+[void]$mini.Handle   # made now, together with the main window
+
+# Puts the small window in a corner of the layout window's screen, away from the parts the program looks at and
+# clicks. Without such a corner (very small screen) it stays hidden; Esc still stops the run.
 function Show-Mini {
-    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $layout = $null
-    try { $h = Find-LayoutWindow; if ($h -ne [IntPtr]::Zero) { $layout = Get-WindowBounds $h } } catch { }
-    $w = $mini.Width; $hh = $mini.Height
-    $spots = @(
-        (New-Object System.Drawing.Point ($wa.Left + 12), ($wa.Bottom - $hh - 12)),
-        (New-Object System.Drawing.Point ($wa.Left + 12), ($wa.Top + 12)),
-        (New-Object System.Drawing.Point ($wa.Right - $w - 12), ($wa.Bottom - $hh - 12)),
-        (New-Object System.Drawing.Point ($wa.Right - $w - 12), ($wa.Top + 12))
-    )
-    $pick = $spots[0]
-    foreach ($p in $spots) {
-        $r = New-Object System.Drawing.Rectangle $p.X, $p.Y, $w, $hh
-        if (-not $layout -or -not $r.IntersectsWith($layout)) { $pick = $p; break }
-    }
-    $mini.Location = $pick
+    $h = [IntPtr]::Zero
+    try { $h = Find-LayoutWindow } catch { }
+    if ($h -eq [IntPtr]::Zero) { return }
+    $a = [MtWin]::WorkArea($h); $layout = Get-WindowBounds $h
+    $spot = Get-MiniSpot (New-Object System.Drawing.Rectangle $a[0], $a[1], $a[2], $a[3]) $layout $mini.Size $script:Scale
+    if ($null -eq $spot) { $mini.Hide(); return }
+    $mini.Location = $spot
     $mini.Show()
+    $mini.Location = $spot
 }
 
 function Set-Progress([int]$done, [int]$total, [string]$text) {
@@ -203,7 +218,14 @@ function Update-Summary {
 }
 
 # ---------- helpers ----------
-function Show-Info([string]$text) { [void][System.Windows.Forms.MessageBox]::Show($form, $text, '蒙泰批量排版') }
+# Message box. Returns the name of the pressed button (OK, Yes, No, Retry, Cancel).
+function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon = 'None', [string]$default = 'Button1') {
+    # Shown the way the main window was made, not in the real-pixel mode the run works in.
+    if ($script:PixelMode) { [MtWin]::LeaveRealPixels($script:PixelMode) }
+    try { return [string][System.Windows.Forms.MessageBox]::Show($form, $text, '蒙泰批量排版', $buttons, $icon, $default) }
+    finally { if ($script:PixelMode) { [void][MtWin]::EnterRealPixels() } }
+}
+function Show-Info([string]$text) { [void](Show-Ask $text) }
 
 function Get-CheckedRows {
     return @($grid.Rows | Where-Object { $_.Cells['pick'].Value -eq $true })
@@ -300,44 +322,13 @@ function Export-Report($rows) {
     return $path
 }
 
-# Runs one folder from step $startStep. Returns the index of the step that failed, or -1 when done.
-function Invoke-FolderSteps($row, [int]$startStep) {
-    $f = $row.Tag
-    $steps = @(
-        @{ Name = '放文件'; Run = { Add-FilesToLayout $f.PsdFiles $f.Path } },
-        @{ Name = '核对数量'; Run = {
-            $r = Wait-LayoutCount $f.PsdCount 5000
-            $f | Add-Member -NotePropertyName MtImages -NotePropertyValue $r.Images -Force
-            $f | Add-Member -NotePropertyName MtCopies -NotePropertyValue $r.Copies -Force
-            if ($r.Images -ne $f.PsdCount) { throw "蒙泰显示 总图片数:$($r.Images)，文件夹里 PSD 是 $($f.PsdCount) 个。（识别到：'$($r.Text)'）" }
-        } },
-        @{ Name = '发送'; Run = { Send-Layout } },
-        @{ Name = '等排版成功'; Run = { if (-not (Wait-LayoutSuccess 15000)) { throw '15 秒内标题栏没有出现"成功"。' } } },
-        @{ Name = '清空列表'; Run = { Clear-LayoutList } }
-    )
-    if ($startStep -eq 0) {
-        $f | Add-Member -NotePropertyName MtImages -NotePropertyValue $null -Force
-        $f | Add-Member -NotePropertyName MtCopies -NotePropertyValue $null -Force
-    }
-    for ($s = $startStep; $s -lt $steps.Count; $s++) {
-        Set-RowResult $row ("进行中：" + $steps[$s].Name)
-        try { & $steps[$s].Run }
-        catch {
-            $script:LastError = $_.Exception.Message
-            $script:LastStepName = $steps[$s].Name
-            return $s
-        }
-    }
-    return -1
-}
-
 function Start-Batch {
     $rows = Get-CheckedRows
     if ($rows.Count -eq 0) { Show-Info '没有勾选任何文件夹。'; return }
     $bad = @($rows | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' })
     if ($bad.Count -gt 0) {
         $names = ($bad | ForEach-Object { $_.Tag.Name }) -join "`n"
-        $ans = [System.Windows.Forms.MessageBox]::Show($form, "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。", '蒙泰批量排版', 'YesNo')
+        $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。" 'YesNo'
         if ($ans -ne 'Yes') { return }
         foreach ($b in $bad) { $b.Cells['pick'].Value = $false }
         $rows = Get-CheckedRows
@@ -349,17 +340,22 @@ function Start-Batch {
     $again = @($rows | Where-Object { $sent.ContainsKey($_.Tag.Path) })
     if ($again.Count -gt 0) {
         $names = ($again | ForEach-Object { $_.Tag.Name }) -join "`n"
-        $ans = [System.Windows.Forms.MessageBox]::Show($form, "这些文件夹之前已经发送过：`n$names`n`n确定要再发送一次吗？", '蒙泰批量排版', 'YesNo', 'Warning')
+        $ans = Show-Ask "这些文件夹之前已经发送过：`n$names`n`n确定要再发送一次吗？" 'YesNo' 'Warning'
         if ($ans -ne 'Yes') { return }
     }
 
     if (($chkTpf.Checked -or $chkPrn.Checked) -and -not $txtName.Text.Trim()) { Show-Info '文档名是空的，没法自动存文件。请填上文档名，或去掉下面两个"自动"的勾。'; return }
     try { $doc = Get-DtpDocName } catch { Show-Info $_.Exception.Message; return }
     if ($doc) {
-        $ans = [System.Windows.Forms.MessageBox]::Show($form, "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。", '蒙泰批量排版', 'YesNo', 'Question')
+        $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
         if ($ans -ne 'Yes') { return }
     }
 
+    $lang = @(Test-OcrLanguage)
+    if (@($lang | Where-Object { $_ -like 'zh*' }).Count -eq 0) {
+        Show-Info "这台电脑的 Windows 没有装中文文字识别，读不了蒙泰标题栏。`n`n请打开 设置 → 时间和语言 → 语言和区域，添加【中文(简体，中国)】，装好后重新打开这个工具。（现在有：$($lang -join ', ')）"
+        return
+    }
     $script:StopRequested = $false
     $script:AddMethod = @('Drop', 'Dialog')[$cmbMethod.SelectedIndex]
     try {
@@ -367,7 +363,7 @@ function Start-Batch {
         Save-LayoutSettings
         $t = Read-LayoutTitle
     } catch { Show-Info $_.Exception.Message; return }
-    if ($null -eq $t.Images) { Show-Info "认不出排版窗口标题栏上的数字（识别到：'$($t.Text)'）。请确认排版窗口没有被挡住。"; return }
+    if ($null -eq $t.Images) { Show-Info "排版列表里好像还有文件，但读不清标题栏上的数字（识别到：'$($t.Text)'）。请先清空列表，并确认排版窗口没有被挡住。"; return }
     if ($t.Images -ne 0) { Show-Info "排版列表里已经有 $($t.Images) 个文件，请先清空再开始。"; return }
 
     $script:Running = $true
@@ -376,6 +372,7 @@ function Start-Batch {
     $lblStatus.Text = '运行中…不要动鼠标键盘。按 Esc 停止。'
     $form.WindowState = 'Minimized'
     Show-Mini
+    Start-Sleep -Milliseconds 500   # until the window has moved out of the picture
     $done = 0
     $runError = $null
     $idx = 0
@@ -398,22 +395,17 @@ function Start-Batch {
                 if (Test-StopRequested) { throw 'stop' }
                 $mini.Hide()
                 $form.WindowState = 'Normal'; $form.Activate()
-                if ($script:LastStepName -eq '等排版成功') {
-                    $ans = [System.Windows.Forms.MessageBox]::Show($form,
-                        "【$($row.Tag.Name)】：$($script:LastError)`n`n请看一下蒙泰：`n【是】已经排版成功了，继续清空列表；`n【否】没成功，重新点发送；`n【取消】停止。",
-                        '蒙泰批量排版', 'YesNoCancel', 'Warning')
-                    if ($ans -eq 'Yes') { $step = $failed + 1 }
-                    elseif ($ans -eq 'No') { $step = $failed - 1 }
-                    else { throw 'stop' }
-                } else {
-                    $ans = [System.Windows.Forms.MessageBox]::Show($form,
-                        "停在【$($row.Tag.Name)】的【$($script:LastStepName)】：`n$($script:LastError)`n`n处理好以后点【重试】从这一步继续，点【取消】停止。",
-                        '蒙泰批量排版', 'RetryCancel', 'Warning')
-                    if ($ans -ne 'Retry') { throw 'stop' }
-                    $step = $failed
-                }
+                $q = Get-StepQuestion $failed $row.Tag
+                # Enter alone never confirms anything and never sends a second time.
+                $default = $(if ($q.Confirmed) { 'Button2' } elseif ($q.Buttons -eq 'YesNoCancel') { 'Button3' } else { 'Button1' })
+                $ans = Show-Ask "停在【$($row.Tag.Name)】的【$($script:LastStepName)】：`n$($script:LastError)`n`n$($q.Text)" $q.Buttons 'Warning' $default
+                Write-RunLog "选了 $ans"
+                if (-not $q.ContainsKey($ans)) { throw 'stop' }
+                $step = $q[$ans]
+                if ($ans -eq 'Yes' -and $q.Confirmed) { $row.Tag | Add-Member -NotePropertyName MtImages -NotePropertyValue "$($row.Tag.PsdCount)（人工确认）" -Force }
                 $form.WindowState = 'Minimized'
                 Show-Mini
+                Start-Sleep -Milliseconds 500   # until the window has moved out of the picture
             }
         }
     } catch {
@@ -480,7 +472,10 @@ $lnkUnsent.Add_LinkClicked({
     $sent = Get-SentLog
     Select-Rows { param($r) (-not $sent.ContainsKey($r.Tag.Path)) -and ($r.Tag.Status -eq 'ok' -or $r.Tag.Status -eq 'warn') }
 })
-$btnStart.Add_Click({ Start-Batch })
+$btnStart.Add_Click({
+    $script:PixelMode = [MtWin]::EnterRealPixels()
+    try { Start-Batch } finally { [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
+})
 $btnStop.Add_Click({ $script:StopRequested = $true })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.CommitEdit('CurrentCellChange') } })
 $grid.Add_CellValueChanged({ if ($_.ColumnIndex -eq 0 -and -not $script:Running) { Update-SuggestedName; Update-Summary } })

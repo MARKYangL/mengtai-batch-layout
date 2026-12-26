@@ -10,13 +10,14 @@ public static class MtLocate {
     static bool IsKind(byte[] p, int i, int kind) {
         int b = p[i], g = p[i + 1], r = p[i + 2];
         if (kind == 1) return g - r >= 40 && g - b >= 60;   // the green plus
+        if (kind == 3) return b - r >= 50 && b >= g;        // the light blue behind the buttons
         return r - g >= 100 && r - b >= 100;                // the red X
     }
-    // Largest connected patch of green (kind 1) or red (kind 2): left, top, width, height, pixels. Null when there is none.
-    public static int[] LargestPatch(byte[] p, int w, int h, int kind) {
+    // Connected patches of green (kind 1) or red (kind 2), each at least minSize wide and high: left, top, width, height, pixels.
+    public static List<int[]> Patches(byte[] p, int w, int h, int kind, int minSize) {
         var seen = new bool[w * h];
         var stack = new Stack<int>();
-        int[] best = null;
+        var found = new List<int[]>();
         for (int start = 0; start < w * h; start++) {
             if (seen[start] || !IsKind(p, start * 4, kind)) continue;
             int l = w, t = h, r = 0, b = 0, n = 0;
@@ -33,9 +34,18 @@ public static class MtLocate {
                     seen[q] = true; stack.Push(q);
                 }
             }
-            if (best == null || n > best[4]) best = new int[] { l, t, r - l + 1, b - t + 1, n };
+            if (r - l + 1 >= minSize && b - t + 1 >= minSize) found.Add(new int[] { l, t, r - l + 1, b - t + 1, n });
         }
-        return best;
+        return found;
+    }
+    // Share (0..1) of green (1), red (2) or toolbar blue (3) pixels in a square around a point.
+    public static double KindShare(byte[] p, int w, int h, int cx, int cy, int half, int kind) {
+        int n = 0, all = 0;
+        for (int y = Math.Max(0, cy - half); y <= Math.Min(h - 1, cy + half); y++)
+            for (int x = Math.Max(0, cx - half); x <= Math.Min(w - 1, cx + half); x++) {
+                all++; if (IsKind(p, (y * w + x) * 4, kind)) n++;
+            }
+        return all == 0 ? 0 : (double)n / all;
     }
     // Share (0..1) of white or light grey pixels in a square around a point.
     public static double WhiteShare(byte[] p, int w, int h, int cx, int cy, int half) {
@@ -85,31 +95,39 @@ function Get-BitmapBytes([System.Drawing.Bitmap]$bmp) {
 }
 
 # Looks for the green plus and the red X next to it. The other buttons follow at the same distance.
+# Every green and red patch is tried, so other coloured things in the picture do no harm.
 # $bmp is the top-left part of the window. Returns the middle of each button, or $null when the two are not there.
 function Find-LayoutToolbar([System.Drawing.Bitmap]$bmp) {
     $bytes = Get-BitmapBytes $bmp
-    $plus = [MtLocate]::LargestPatch($bytes, $bmp.Width, $bmp.Height, 1)
-    $del = [MtLocate]::LargestPatch($bytes, $bmp.Width, $bmp.Height, 2)
-    if ($null -eq $plus -or $null -eq $del) { return $null }
-    $size = [double][Math]::Max($plus[2], $plus[3])
-    foreach ($p in @($plus, $del)) {
-        if ($p[2] -lt 14 -or $p[3] -lt 14) { return $null }
-        if ([Math]::Abs($p[2] - $p[3]) -gt 0.3 * $size) { return $null }                       # both are about square
-        if ([Math]::Abs([Math]::Max($p[2], $p[3]) - $size) -gt 0.35 * $size) { return $null }  # and about the same size
+    $best = $null
+    foreach ($plus in [MtLocate]::Patches($bytes, $bmp.Width, $bmp.Height, 1, 14)) {
+        foreach ($del in [MtLocate]::Patches($bytes, $bmp.Width, $bmp.Height, 2, 14)) {
+            $size = [double][Math]::Max($plus[2], $plus[3])
+            if ([Math]::Abs($plus[2] - $plus[3]) -gt 0.3 * $size -or [Math]::Abs($del[2] - $del[3]) -gt 0.3 * $size) { continue }   # both about square
+            if ([Math]::Abs([Math]::Max($del[2], $del[3]) - $size) -gt 0.35 * $size) { continue }                                   # and about the same size
+            $px = $plus[0] + $plus[2] / 2.0; $py = $plus[1] + $plus[3] / 2.0
+            $dx = $del[0] + $del[2] / 2.0; $dy = $del[1] + $del[3] / 2.0
+            $pitch = $dx - $px
+            if ([Math]::Abs($py - $dy) -gt 0.25 * $size -or $pitch -lt 0.9 * $size -or $pitch -gt 2 * $size) { continue }
+            $y = [int][Math]::Round(($py + $dy) / 2)
+            $sendX = [int][Math]::Round($px + 2 * $pitch)
+            $bar = @{
+                Plus = @([int][Math]::Round($px), $y); Delete = @([int][Math]::Round($dx), $y); Send = @($sendX, $y)
+                Pitch = $pitch
+                SendSeen = (Test-ButtonLook $bytes $bmp.Width $bmp.Height 'Send' $sendX $y ([int](0.42 * $pitch)))
+            }
+            if ($null -eq $best -or ($bar.SendSeen -and -not $best.SendSeen)) { $best = $bar }
+        }
     }
-    $px = $plus[0] + $plus[2] / 2.0; $py = $plus[1] + $plus[3] / 2.0
-    $dx = $del[0] + $del[2] / 2.0; $dy = $del[1] + $del[3] / 2.0
-    $pitch = $dx - $px
-    if ([Math]::Abs($py - $dy) -gt 0.25 * $size) { return $null }
-    if ($pitch -lt 0.9 * $size -or $pitch -gt 2 * $size) { return $null }
-    $y = [int][Math]::Round(($py + $dy) / 2)
-    $sendX = [int][Math]::Round($px + 2 * $pitch)
-    $white = [MtLocate]::WhiteShare($bytes, $bmp.Width, $bmp.Height, $sendX, $y, [int](0.42 * $pitch))
-    return @{
-        Plus = @([int][Math]::Round($px), $y); Delete = @([int][Math]::Round($dx), $y); Send = @($sendX, $y)
-        Pitch = $pitch
-        SendSeen = ($white -ge 0.08 -and $white -le 0.7)   # a white plane on blue, not an empty or white spot
-    }
+    return $best
+}
+
+# True when the button is really drawn around this point: green plus, red X, or a white plane on blue.
+function Test-ButtonLook([byte[]]$bytes, [int]$w, [int]$h, [string]$name, [int]$x, [int]$y, [int]$half) {
+    if ($name -eq 'Plus') { return ([MtLocate]::KindShare($bytes, $w, $h, $x, $y, $half, 1) -ge 0.15) }
+    if ($name -eq 'Delete') { return ([MtLocate]::KindShare($bytes, $w, $h, $x, $y, $half, 2) -ge 0.15) }
+    $white = [MtLocate]::WhiteShare($bytes, $w, $h, $x, $y, $half)
+    return ($white -ge 0.08 -and $white -le 0.7 -and [MtLocate]::KindShare($bytes, $w, $h, $x, $y, $half, 3) -ge 0.2)
 }
 
 # Distance between buttons -> display scaling. Windows scales in steps of 25%; a near miss is rounded to the step.

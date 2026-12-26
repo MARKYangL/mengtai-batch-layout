@@ -35,13 +35,23 @@ function Get-OcrEngine {
     return $script:OcrEngine
 }
 
-function Read-ImageText([System.Drawing.Bitmap]$bmp) {
+# $zoom: enlargement before reading. $contrast: grey picture with stronger contrast (another look at hard text).
+function Read-ImageText([System.Drawing.Bitmap]$bmp, [double]$zoom = 2, [switch]$contrast) {
     $engine = Get-OcrEngine
-    $k = [Math]::Min(2.0, 2400.0 / $bmp.Width)   # Windows refuses pictures wider than about 2600
+    $k = [Math]::Min($zoom, 2400.0 / $bmp.Width)   # Windows refuses pictures wider than about 2600
     $big = New-Object System.Drawing.Bitmap ([int]($bmp.Width * $k)), ([int]($bmp.Height * $k))
     $g = [System.Drawing.Graphics]::FromImage($big)
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.DrawImage($bmp, 0, 0, $big.Width, $big.Height)
+    if ($contrast) {
+        $rows = [single[][]]@(
+            [single[]](0.598, 0.598, 0.598, 0, 0), [single[]](1.174, 1.174, 1.174, 0, 0), [single[]](0.228, 0.228, 0.228, 0, 0),
+            [single[]](0, 0, 0, 1, 0), [single[]](-0.6, -0.6, -0.6, 0, 1))
+        $m = New-Object System.Drawing.Imaging.ColorMatrix (, $rows)
+        $attr = New-Object System.Drawing.Imaging.ImageAttributes
+        $attr.SetColorMatrix($m)
+        $g.DrawImage($bmp, (New-Object System.Drawing.Rectangle 0, 0, $big.Width, $big.Height), 0, 0, $bmp.Width, $bmp.Height, [System.Drawing.GraphicsUnit]::Pixel, $attr)
+        $attr.Dispose()
+    } else { $g.DrawImage($bmp, 0, 0, $big.Width, $big.Height) }
     $g.Dispose()
     $ms = New-Object System.IO.MemoryStream
     $big.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)

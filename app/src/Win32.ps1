@@ -104,6 +104,9 @@ public static class MtWin {
         SendMessageTimeoutS(h, 0x000D, new IntPtr(len + 1), sb, 2, 1000, out res);
         return sb.ToString();
     }
+    // Title of a window as Windows stores it. Unlike TextOf it never waits for a busy program.
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int InternalGetWindowText(IntPtr h, StringBuilder s, int n);
+    public static string Caption(IntPtr h) { var sb = new StringBuilder(512); InternalGetWindowText(h, sb, 512); return sb.ToString(); }
     public static bool SetText(IntPtr h, string text) {
         IntPtr res;
         return SendMessageTimeoutStr(h, 0x000C, IntPtr.Zero, text, 2, 2000, out res) != IntPtr.Zero;
@@ -160,6 +163,46 @@ public static class MtWin {
         RECT r;
         if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
         return new int[] { r.L, r.T, r.R - r.L, r.B - r.T };
+    }
+
+    // From here on this thread works in real screen pixels on every monitor, whatever scaling each one has.
+    // Returns the old setting for LeaveRealPixels; Zero when this Windows cannot do it (older than 10).
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    public static IntPtr EnterRealPixels() {
+        try {
+            IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            return old != IntPtr.Zero ? old : SetThreadDpiAwarenessContext(new IntPtr(-3));
+        } catch (EntryPointNotFoundException) { return IntPtr.Zero; }
+    }
+    public static void LeaveRealPixels(IntPtr old) { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Monitor, Work; public uint Flags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr m, int type, out uint x, out uint y);
+    // Usable part (without the taskbar) of the screen a window is on: left, top, width, height.
+    public static int[] WorkArea(IntPtr h) {
+        var mi = new MONITORINFO(); mi.Size = Marshal.SizeOf(typeof(MONITORINFO));
+        GetMonitorInfo(MonitorFromWindow(h, 2), ref mi);
+        return new int[] { mi.Work.L, mi.Work.T, mi.Work.R - mi.Work.L, mi.Work.B - mi.Work.T };
+    }
+    // Display scaling of the screen a window is on: 1 = 100%, 1.25 = 125%. 0 when unknown.
+    public static double MonitorScale(IntPtr h) {
+        try {
+            uint x, y;
+            return GetDpiForMonitor(MonitorFromWindow(h, 2), 0, out x, out y) == 0 ? x / 96.0 : 0;
+        } catch (Exception) { return 0; }
+    }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    public static void MoveBy(IntPtr h, int dx, int dy) {
+        RECT r; GetWindowRect(h, out r);
+        SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x0015);   // keep size, order and focus
+    }
+    // Number of rows when the window has a standard Windows list; -1 when it has none.
+    public static long ListCount(IntPtr h) {
+        foreach (var c in Children(h)) if (IsWindowVisible(c) && ClassOf(c) == "SysListView32") return Msg(c, 0x1004);
+        return -1;
     }
 
     // Top-level window under a screen point.
@@ -221,6 +264,7 @@ public static class MtWin {
         Application.DoEvents(); Thread.Sleep(80);
         bool blocked = false;
         var t = new Thread(() => {
+            EnterRealPixels();
             Thread.Sleep(250);
             for (int i = 1; i <= 15; i++) {
                 MoveAbs(sx + (tx - sx) * i / 15, sy + (ty - sy) * i / 15);
@@ -262,10 +306,15 @@ function Find-LayoutWindow {
     return [MtWin]::FindTopByClass('Maintop Auto Layout')
 }
 
-# Display scaling Windows reports for the main screen: 1 = 100%, 1.25 = 125%.
-function Get-SystemScale {
-    $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
-    try { return [Math]::Round($g.DpiX / 96.0, 2) } finally { $g.Dispose() }
+# Display scaling of the screen the window is on: 1 = 100%, 1.25 = 125%.
+function Get-SystemScale([IntPtr]$h = [IntPtr]::Zero) {
+    $s = 0
+    if ($h -ne [IntPtr]::Zero) { $s = [MtWin]::MonitorScale($h) }
+    if ($s -le 0) {
+        $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+        try { $s = $g.DpiX / 96.0 } finally { $g.Dispose() }
+    }
+    return [Math]::Round($s, 2)
 }
 
 function Get-WindowBounds([IntPtr]$h) {
