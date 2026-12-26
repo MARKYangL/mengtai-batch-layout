@@ -22,6 +22,7 @@ function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
 function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { }; function Update-Summary { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { $script:Did += "记录$(Split-Path -Leaf $p)" }
 function Get-DtpDocName { return '' }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
+function Confirm-PrintFolder { return $true }
 function Test-OcrLanguage { return $script:Lang }
 function Set-LayoutBaseline { }; function Save-LayoutSettings { }; function Write-RunLog { }
 function Test-StopRequested { return $false }
@@ -72,6 +73,10 @@ Describe '整批：停住以后怎么接着排' {
         ($files.Count -ge 1) | Should Be $true
         @(Get-ChildItem -LiteralPath $script:GroupDir).Count | Should Be 0
         $script:Asked[-1].Contains($dir) | Should Be $true
+    }
+    It '打印文件夹没定下来：不开始排版' {
+        Mock Confirm-PrintFolder { $false }
+        Start-TestBatch @{} @() | Should Be ''
     }
     It '核对表存不进去：最后说出来' {
         Mock Export-Report { throw '磁盘满了' }

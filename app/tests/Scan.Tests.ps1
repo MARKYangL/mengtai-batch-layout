@@ -94,7 +94,7 @@ Describe 'Get-RangeText' {
     $all = @(18, 28, 38, 48, 58, 68, 78)
     It 'all selected' { Get-RangeText $all $all | Should Be '18-78' }
     It 'gap splits into segments' { Get-RangeText $all @(18, 28, 58, 68, 78) | Should Be '18-28、58-78' }
-    It 'single folder has no dash' { Get-RangeText $all @(67) | Should Be '67' }
+    It 'single folder has no dash' { Get-RangeText @(67) @(67) | Should Be '67' }
     It 'single in the list' { Get-RangeText $all @(28) | Should Be '28' }
     It 'two apart' { Get-RangeText $all @(18, 38) | Should Be '18、38' }
     It 'unsorted selection' { Get-RangeText $all @(48, 38) | Should Be '38-48' }

@@ -16,6 +16,7 @@ Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
 . (Join-Path $PSScriptRoot 'Update.ps1')
+. (Join-Path $PSScriptRoot 'PrintFolder.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
@@ -236,17 +237,13 @@ function Get-CheckedRows {
     return @($grid.Rows | Where-Object { $_.Cells['pick'].Value -eq $true })
 }
 
-# Day folder where the layout and print files go: Desktop\当天打印文件\<month>.<day>, e.g. 12.21 or 1.5.
-# Uses an existing 1.05-style folder if there is one, otherwise the 1.5 style the user prefers.
+# Day folder where the layout and print files go: 当天打印文件\<month>.<day>, e.g. 12.21 or 1.5. Which 当天打印文件
+# on this PC, and which spelling of the date, is decided in PrintFolder.ps1.
 function Get-DayFolder {
-    $d = Get-Date
-    $base = Join-Path ([Environment]::GetFolderPath('Desktop')) '当天打印文件'
-    $padded = Join-Path $base ('{0}.{1:D2}' -f $d.Month, $d.Day)
-    if (Test-Path -LiteralPath $padded) { return $padded }
-    return Join-Path $base ('{0}.{1}' -f $d.Month, $d.Day)
+    return Get-DayFolderIn $(if ($script:PrintFolder) { $script:PrintFolder } else { Get-DefaultPrintFolder }) (Get-Date)
 }
 
-# Check tables have a folder of their own beside the day folders: Desktop\当天打印文件\核对表\<month>.<day>.
+# Check tables have a folder of their own beside the day folders: 当天打印文件\核对表\<month>.<day>.
 function Get-ReportFolder {
     $day = Get-DayFolder
     return Join-Path (Join-Path (Split-Path -Parent $day) '核对表') (Split-Path -Leaf $day)
@@ -254,11 +251,13 @@ function Get-ReportFolder {
 
 function Update-SuggestedName {
     $nums = @(Get-CheckedRows | ForEach-Object { $_.Tag.Number })
+    $script:LastSuggested = ''
     if ($nums.Count -eq 0 -or -not $script:GroupDir) { $txtName.Text = ''; return }
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
     $day = Get-DayFolder
     $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
     $txtName.Text = Get-SuggestedName (Get-NextSequence $names) (Split-Path -Leaf $script:GroupDir) (Get-RangeText $all $nums)
+    $script:LastSuggested = $txtName.Text
 }
 
 # Folders already sent, kept across runs: %APPDATA%\mengtai_batch\sent.log, one "path<TAB>time" per line.
@@ -357,6 +356,7 @@ function Start-Batch {
         if ($ans -ne 'Yes') { return }
     }
 
+    if (-not (Confirm-PrintFolder)) { $lblStatus.Text = '还没定好打印文件存到哪，所以没有开始。'; return }
     if (($chkTpf.Checked -or $chkPrn.Checked) -and -not $txtName.Text.Trim()) { Show-Info '文档名是空的，没法自动存文件。请填上文档名，或去掉下面两个"自动"的勾。'; return }
     try { $doc = Get-DtpDocName } catch { Show-Info $_.Exception.Message; return }
     if ($doc) {
@@ -516,6 +516,64 @@ function Restore-Reopen {
     if ($s.Minimized) { $form.WindowState = 'Minimized' }
 }
 
+# ---------- which 当天打印文件 (looked for in PrintFolder.ps1) ----------
+function Show-PrintFolder([bool]$new) {
+    if ($new) { $lblStatus.Text = "打印文件会存到：$($script:PrintFolder)"; $lblStatus.ForeColor = $ink }
+    if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the number depends on what is in the folder
+}
+
+# While the search is still running after the start button was pressed.
+function Wait-ForFolder {
+    $form.Enabled = $false
+    try {
+        $lblStatus.Text = '正在找电脑里的「当天打印文件」…'; $lblStatus.ForeColor = $ink
+        for ($i = 0; $i -lt 4; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+    } finally { $form.Enabled = $true }
+}
+
+function Select-FolderByHand([string]$start) {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选择「当天打印文件」文件夹（里面是 12.25、12.26 这样的日期文件夹）'
+    if ($start) { $dlg.SelectedPath = $start }
+    if ($dlg.ShowDialog($form) -ne 'OK') { return '' }
+    return Get-PickedFolder $dlg.SelectedPath
+}
+
+# Asks which folder to use. Returns its path, or '' when the window is closed without a choice.
+function Show-FolderChoice($items, [string]$gone) {
+    $items = @($items)
+    if ($script:PixelMode) { [MtWin]::LeaveRealPixels($script:PixelMode) }
+    $d = New-Object System.Windows.Forms.Form
+    try {
+        $d.Text = '蒙泰批量排版'; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = $false
+        $d.StartPosition = 'CenterParent'; $d.Font = $uiFont; $d.BackColor = [MtUi]::Bg; $d.ForeColor = $ink
+        $d.ClientSize = New-Object System.Drawing.Size(620, 300)
+        $ask = $(if ($items.Count) { '打印文件存到哪个「当天打印文件」？' } else { '电脑里没找到「当天打印文件」，要新建一个吗？' })
+        $head = New-Text $ask $boldFont $ink; $head.Location = '20,18'
+        $note = New-Text $(if ($gone) { "原来用的 $gone 现在打不开。" } else { '只问这一次，以后在「设置」里可以改。' }) $smallFont $grey
+        $note.AutoSize = $false; $note.AutoEllipsis = $true; $note.Location = '20,44'; $note.Size = New-Object System.Drawing.Size(580, 20)
+        $list = New-Object System.Windows.Forms.ListBox
+        $list.Location = '20,74'; $list.Size = New-Object System.Drawing.Size(580, 160); $list.BorderStyle = 'FixedSingle'; $list.IntegralHeight = $false; $list.HorizontalScrollbar = $true
+        foreach ($f in $items) { [void]$list.Items.Add($f.Path + $(if ($f.HasFiles) { "    （有文件，$($f.Changed.ToString('M月d日')) 改过）" } else { '    （空的）' })) }
+        if ($items.Count) { $list.SelectedIndex = 0 }
+        $use = New-FlatButton '用选中的' $true; $use.Width = 110; $use.Location = '490,250'; $use.Enabled = ($items.Count -gt 0)
+        $other = New-FlatButton '选别的文件夹' $false; $other.Width = 120; $other.Location = '20,250'
+        $new = New-FlatButton '在桌面新建' $false; $new.Width = 110; $new.Location = '148,250'
+        $desk = Get-DefaultPrintFolder
+        $new.Visible = -not (Test-Path -LiteralPath $desk)
+        if (-not $items.Count) { $list.Visible = $false; $use.Visible = $false; $d.ClientSize = New-Object System.Drawing.Size(620, 130); $other.Location = '20,84'; $new.Location = '148,84' }
+        $answer = @{ Path = '' }
+        $use.Add_Click({ $answer.Path = $items[$list.SelectedIndex].Path; $d.Close() })
+        $list.Add_DoubleClick({ if ($list.SelectedIndex -ge 0) { $answer.Path = $items[$list.SelectedIndex].Path; $d.Close() } })
+        $other.Add_Click({ $p = Select-FolderByHand ''; if ($p) { $answer.Path = $p; $d.Close() } })
+        $new.Add_Click({ $answer.Path = $desk; $d.Close() })
+        $d.Controls.AddRange(@($head, $note, $list, $other, $new, $use))
+        if ($uiScale -ge 1.4) { try { $d.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale)) } catch { } }
+        [void]$d.ShowDialog($form)
+        return $answer.Path
+    } finally { $d.Dispose(); if ($script:PixelMode) { [void][MtWin]::EnterRealPixels() } }
+}
+
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $uiFont
 $menuTitle = $menu.Items.Add('什么时候检查更新'); $menuTitle.Enabled = $false
@@ -528,15 +586,28 @@ foreach ($m in $script:UpdateModes) {
 [void]$menu.Items.Add('-')
 $menuCheck = $menu.Items.Add('检查更新')
 $menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
-$menu.Add_Opening({ $now = Get-UpdateMode; foreach ($i in $menu.Items) { if ($i.Tag) { $i.Checked = ($i.Tag -eq $now) } } })
-$btnSettings.Add_Click({ if (-not $script:Busy) { $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft) } })
+[void]$menu.Items.Add('-')
+$menuWhere = $menu.Items.Add(''); $menuWhere.Enabled = $false
+$menuFolder = $menu.Items.Add('换一个打印文件夹…')
+$menuFolder.Add_Click({
+    $p = Select-FolderByHand $script:PrintFolder
+    if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
+})
+function Show-Menu {
+    $p = $script:PrintFolder
+    if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
+    $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
+    $now = Get-UpdateMode; foreach ($i in $menu.Items) { if ($i.Tag) { $i.Checked = ($i.Tag -eq $now) } }
+    $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
+}
+$btnSettings.Add_Click({ if (-not $script:Busy) { Show-Menu } })
 $lnkNew.Add_LinkClicked({ Restart-ForUpdate })
 
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { Invoke-UpdateTick ((-not $script:Busy) -and $form.CanFocus) } catch { } })
-$form.Add_Shown({ try { Restore-Reopen } catch { }; $timer.Start() })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
+$form.Add_Shown({ try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
 # ---------- events ----------
@@ -561,6 +632,7 @@ $lnkUnsent.Add_LinkClicked({
     Select-Rows { param($r) (-not $sent.ContainsKey($r.Tag.Path)) -and ($r.Tag.Status -eq 'ok' -or $r.Tag.Status -eq 'warn') }
 })
 $btnStart.Add_Click({
+    if ($script:Busy) { return }
     $script:PixelMode = [MtWin]::EnterRealPixels()
     $script:Busy = $true   # no update until everything is saved
     try { Start-Batch } finally { $script:Busy = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
