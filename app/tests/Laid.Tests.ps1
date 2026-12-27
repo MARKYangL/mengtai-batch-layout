@@ -51,6 +51,14 @@ Describe '对照文件夹' {
             New-World; $d = Add-Order 'GOFO-18，八组-123456' $early @((Pic 1), (Pic 2)); Save-Tpf '12.26\1 八组 18.tpf' $saved @("$d\$(Pic 1)", "$d\$(Pic 2)")
             $s = (Look)[0]; $s.Kind | Should Be 'done'; $s.Text | Should Be '排过：1 八组 18'
         }
+        It '排过以后才整理进组文件夹：还是排过，图片名里没有单号也认得' {
+            New-World; $script:DataDir = Join-Path $script:World 'data'; New-Item -ItemType Directory -Path $script:DataDir | Out-Null
+            $d = Add-Order '八组\GOFO-18，八组' $early @('1.psd', '2.psd'); $old = Join-Path $script:World 'GOFO-18，八组'
+            Save-Tpf '12.26\1 八组 18.tpf' $saved @("$old\1.psd", "$old\2.psd")
+            (Look)[0].Kind | Should Be 'maybe'
+            [IO.File]::WriteAllText((Join-Path $script:DataDir 'moved.txt'), "$d`t$old`r`n")
+            (Look)[0].Kind | Should Be 'done'
+        }
         It '少一张：只排过一部分，不算排过' {
             New-World; $d = Add-Order 'GOFO-18，八组-123456' $early @((Pic 1), (Pic 2)); Save-Tpf '12.26\1.tpf' $saved @("$d\$(Pic 1)")
             $s = (Look)[0]; $s.Kind | Should Be 'part'; $s.Text | Should Be '只排过 1/2 张：1'

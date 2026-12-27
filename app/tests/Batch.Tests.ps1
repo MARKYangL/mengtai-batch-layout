@@ -7,7 +7,7 @@
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc', 'Test-OpenDoc', 'Get-NameFor', 'Clear-Ticks') {
+foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc', 'Test-OpenDoc', 'Get-NameFor', 'Get-OpenDocSays', 'Get-RowSays', 'Clear-Ticks') {
     $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -20,7 +20,7 @@ function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon, [string
 }
 function Show-Info($text) { [void](Show-Ask $text) }
 function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
-function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { $script:txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }); $script:LastSuggested = $script:txtName.Text }; function Update-Summary { }
+function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { $script:txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }) (Get-RowSays @(Get-CheckedRows)); $script:LastSuggested = $script:txtName.Text }; function Update-Summary { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { if (Test-Fails 'log') { throw '磁盘满了' }; $script:Did += "记录$(Split-Path -Leaf $p)" }
 function Get-DtpDocName { return $script:Doc }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
 function Confirm-PrintFolder { return $true }
@@ -55,7 +55,7 @@ function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2
     New-Item -ItemType Directory -Path $script:GroupDir -Force | Out-Null
     $rows = @($script:Folders | ForEach-Object { @{ Tag = $_; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } } })
     $script:grid = @{ Rows = $rows; ReadOnly = $false }
-    foreach ($n in 'btnStart', 'btnPick', 'btnRefresh', 'btnStop', 'lblStatus') { Set-Variable -Scope Script -Name $n -Value @{ Enabled = $true; Text = ''; ForeColor = '' } }
+    foreach ($n in 'btnStart', 'btnPick', 'btnSort', 'btnRefresh', 'btnStop', 'lblStatus') { Set-Variable -Scope Script -Name $n -Value @{ Enabled = $true; Text = ''; ForeColor = '' } }
     $script:txtName = @{ Text = '1 test' }; $script:chkTpf = @{ Checked = $true }; $script:chkPrn = @{ Checked = $true }
     $script:cmbMethod = @{ SelectedIndex = 0 }
     $script:form = New-Object PSObject -Property @{ WindowState = '' }; $script:form | Add-Member ScriptMethod Activate { }
@@ -82,15 +82,6 @@ Describe '整批：停住以后怎么接着排' {
         ($files.Count -ge 1) | Should Be $true
         @(Get-ChildItem -LiteralPath $script:GroupDir).Count | Should Be 0
         $script:Asked[-1].Contains($dir) | Should Be $true
-    }
-    It '打印文件夹没定下来：不开始排版' {
-        Mock Confirm-PrintFolder { $false }
-        Start-TestBatch @{} @() | Should Be ''
-    }
-    It '核对表存不进去：最后说出来' {
-        Mock Export-Report { throw '磁盘满了' }
-        Start-TestBatch @{} @() | Out-Null
-        ($script:Asked[-1] -like '*核对表没存成*磁盘满了*') | Should Be $true
     }
     It '100 读不清，看一眼确认后继续' {
         Start-TestBatch @{ unclear = @($true) } @('Yes') | Should Be "$one $two $save"
@@ -131,6 +122,23 @@ Describe '整批：停住以后怎么接着排' {
         Start-TestBatch @{ log = @($true) } @() | Should Be "放 发送 清空 $two $save"
         ($script:Asked[-1] -like '*记录没存上*磁盘满了*') | Should Be $true
     }
+}
+
+# In Pester 3 and 4 a mock lasts for its whole Describe, so each of these has one of its own.
+Describe '整批：不顺的时候 1' {
+    It '打印文件夹没定下来：不开始排版' {
+        Mock Confirm-PrintFolder { $false }
+        Start-TestBatch @{} @() | Should Be ''
+    }
+}
+Describe '整批：不顺的时候 2' {
+    It '核对表存不进去：最后说出来' {
+        Mock Export-Report { throw '磁盘满了' }
+        Start-TestBatch @{} @() | Out-Null
+        ($script:Asked[-1] -like '*核对表没存成*磁盘满了*') | Should Be $true
+    }
+}
+Describe '整批：不顺的时候 3' {
     It 'Windows 没有中文识别：开始前就说明怎么装' {
         Mock Test-OcrLanguage { @('en-US') }
         Start-TestBatch @{} @() | Should Be ''
@@ -212,5 +220,16 @@ Describe '文档名' {
     It '最后一个停在清空：说出存的时候用的名字' {
         [void](Start-TestBatch @{ clear = @($false, $false, $true) } @('Yes', 'Cancel') 3 @{} '' { Update-SuggestedName; $script:Doc = 'untitled.tpf' })
         ($script:Asked[-1] -like '*名字可以用【1 八组 1-3】*') | Should Be $true
+    }
+    $mixed = { $script:GroupDir = Join-Path $TestDrive '九组'; $i = 0; foreach ($g in '九组', '十组', '九组') { $f = $script:Folders[$i++]; $f.Name = "GOFO-$i，$($g)多件" } }
+    It '九组文件夹里还有十组：都勾就写两个组，跳过十组就只写九组' {
+        [void](Start-TestBatch @{} @() 3 @{} '' { . $mixed; Update-SuggestedName }); $script:SavedAs | Should Be '1 九组-十组 1、2、3'
+        [void](Start-TestBatch @{} @('No') 3 @{ 2 = @('done', '排过：x', '') } '' { . $mixed; Update-SuggestedName }); $script:SavedAs | Should Be '1 九组 1、3'
+    }
+    It '先排了十组停住，再接着排九组：存的名字两个组都写' {
+        [void](Start-TestBatch @{} @('Yes') 3 @{} '' { . $mixed; $script:Doc = 'untitled.tpf'; $script:OpenDoc = @{ Group = $script:GroupDir; Title = 'untitled.tpf'; Numbers = @(2); Says = @('十组') }; $script:grid.Rows[1].Cells['pick'].Value = $false; Update-SuggestedName })
+        $script:SavedAs | Should Be '1 九组-十组 1、2、3'
+        [void](Start-TestBatch @{} @('Yes') 3 @{} '' { . $mixed; $script:Doc = 'untitled.tpf'; $script:OpenDoc = @{ Group = $script:GroupDir; Title = 'untitled.tpf'; Numbers = @(2) }; $script:grid.Rows[1].Cells['pick'].Value = $false; Update-SuggestedName })
+        $script:SavedAs | Should Be '1 九组-十组 1、2、3'   # remembered by the version before this one
     }
 }

@@ -54,7 +54,9 @@ public class MtLaid {
     readonly List<string> bad = new List<string>();
 
     // folders: in list order. psd: all PSD paths of all folders. can: folders that can be laid out at all.
-    public static MtLaid Start(string baseDir, int days, int milliseconds, string[] folders, string[] psd, bool[] can) {
+    public static MtLaid Start(string baseDir, int days, int milliseconds, string[] folders, string[] psd, bool[] can) { return Start(baseDir, days, milliseconds, folders, psd, can, new string[folders.Length]); }
+    // was: where each folder lay before the tool sorted it into its group, several places with | between them.
+    public static MtLaid Start(string baseDir, int days, int milliseconds, string[] folders, string[] psd, bool[] can, string[] was) {
         var s = new MtLaid(); s.Base = baseDir ?? "";
         s.Done = Task.Factory.StartNew(() => {
             var look = Task.Factory.StartNew(() => s.Collect(DateTime.Now.AddDays(-days)), TaskCreationOptions.LongRunning);
@@ -65,7 +67,7 @@ public class MtLaid {
             lock (s.gate) { have = s.files.ToArray(); s.Unreadable = s.bad.ToArray(); }
             s.FileCount = have.Length;
             s.Complete = ended && s.Base != "" && look.Result && s.Unreadable.Length == 0;
-            s.Marks = Compare(have, folders, psd, can);
+            s.Marks = Compare(have, folders, psd, can, was);
         }, TaskCreationOptions.LongRunning);
         return s;
     }
@@ -158,7 +160,7 @@ public class MtLaid {
         return best;
     }
 
-    static MtMark[] Compare(Tpf[] tpf, string[] folders, string[] psd, bool[] can) {
+    static MtMark[] Compare(Tpf[] tpf, string[] folders, string[] psd, bool[] can, string[] was) {
         var index = new Dictionary<string, List<Hit>>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in tpf) foreach (var p in t.Pictures) {
             List<Hit> l; var name = Stem(p);
@@ -174,6 +176,7 @@ public class MtLaid {
         for (int i = 0; i < folders.Length; i++) {
             var m = marks[i] = new MtMark { Folder = folders[i] };
             var pics = own[folders[i]]; m.Total = pics.Count;
+            var old = (was[i] ?? "").Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
             var count = new Dictionary<string, int>(); var missing = new List<string>();
             foreach (var p in pics) {
                 DateTime time = DateTime.MaxValue;
@@ -181,7 +184,7 @@ public class MtLaid {
                 if (time > m.Newest) m.Newest = time;
                 List<Hit> hits; int best = 0; Hit by = null;
                 if (index.TryGetValue(Stem(p), out hits)) foreach (var h in hits) {
-                    int g = Grade(p, time, h);
+                    int g = Grade(p, time, h, old);
                     if (g > best || (g == best && by != null && h.File.Time > by.File.Time)) { best = g; by = h; }
                 }
                 if (best == 4) m.Same++; else if (best == 3) m.Changed++; else if (best == 2) { m.Again++; if (time > by.File.Time.AddSeconds(3)) m.AgainNew++; } else if (best == 1) m.Maybe++;
@@ -200,9 +203,10 @@ public class MtLaid {
     }
 
     // 4 the same picture, 3 the same place but written again later, 2 the same order piece elsewhere, 1 only the names fit.
-    static int Grade(string psd, DateTime time, Hit h) {
+    static int Grade(string psd, DateTime time, Hit h, string[] old) {
         bool before = time <= h.File.Time.AddSeconds(3);
         if (SamePath(psd, h.Path)) return before ? 4 : 3;
+        foreach (var o in old) if (SamePath(o + "\\" + Leaf(psd), h.Path)) return before ? 4 : 3;
         string folder = Leaf(Parent(psd));
         bool sameFolder = string.Equals(folder, Leaf(Parent(h.Path)), StringComparison.OrdinalIgnoreCase);
         if (!string.Equals(Leaf(psd), Leaf(h.Path), StringComparison.OrdinalIgnoreCase)) before = false;   // was not this PSD
@@ -306,6 +310,28 @@ function Get-LaidGap($scan) {
     return '「当天打印文件」太慢或打不开，没看完'
 }
 
+# ---------- where an order folder lay before it was sorted into its group (written by Sort.ps1) ----------
+# A power cut between taking the old file away and naming the new one leaves only name.new.
+function Read-WholeDataFile([string]$name) {
+    $f = Join-Path $script:DataDir $name
+    return [System.IO.File]::ReadAllText($(if (Test-Path -LiteralPath $f) { $f } else { "$f.new" }))
+}
+function Get-MovedPaths {
+    $map = @{}
+    try { foreach ($l in (Read-WholeDataFile 'moved.txt') -split '\r?\n') { $p = $l -split "`t"; if ($p.Count -eq 2) { $map[$p[0]] = @($map[$p[0]] | Where-Object { $_ }) + $p[1] } } } catch { }
+    return $map
+}
+# All earlier places of a folder, the last one first.
+function Get-FormerPaths($map, [string]$path) {
+    $seen = @{ $path = $true }; $out = @(); $next = @($path)
+    while ($next.Count) {
+        $new = @()
+        foreach ($p in $next) { $o = @($map[$p] | Where-Object { $_ }); [array]::Reverse($o); foreach ($q in $o) { if (-not $seen.ContainsKey($q)) { $seen[$q] = $true; $out += $q; $new += $q } } }
+        $next = $new
+    }
+    return $out
+}
+
 # ---------- the look itself, in the background ----------
 function Request-LaidScan { $script:LaidWanted = $true; $script:LaidShown = $false }
 
@@ -315,7 +341,9 @@ function Start-LaidScan([string]$base) {
     foreach ($f in $folders) { foreach ($p in $f.PsdFiles) { $psd.Add($p) } }
     $can = [bool[]]@($folders | ForEach-Object { $_.Status -eq 'ok' -or $_.Status -eq 'warn' })
     $script:LaidWanted = $false; $script:LaidShown = $false
-    $script:LaidScan = [MtLaid]::Start($base, $script:LaidDays, $script:LaidTimeout, [string[]]@($folders | ForEach-Object { $_.Path }), $psd.ToArray(), $can)
+    $map = Get-MovedPaths
+    $was = [string[]]@($folders | ForEach-Object { (Get-FormerPaths $map $_.Path) -join '|' })
+    $script:LaidScan = [MtLaid]::Start($base, $script:LaidDays, $script:LaidTimeout, [string[]]@($folders | ForEach-Object { $_.Path }), $psd.ToArray(), $can, $was)
 }
 
 # Every second from the window: starts a look when the print folder is known, puts the result in the list.

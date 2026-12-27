@@ -160,9 +160,63 @@ function Get-EarlyPrint([string]$path, $folders, [DateTime]$today) {
     return $null
 }
 
+# One spelling for a group: 8组 -> 八组, 丙组 -> 丙.
+function Get-GroupKey([string]$text) {
+    $t = $text -replace '\s', ''
+    if ($t -match '^([甲乙丙丁戊己庚辛壬癸])组?$') { return $Matches[1] }
+    if ($t -match '^(\d{1,2})组$' -and [int]$Matches[1] -gt 0) {
+        $n = [int]$Matches[1]; $c = '零一二三四五六七八九'; $s = ''
+        if ($n -ge 20) { $s = [string]$c[[int][Math]::Floor($n / 10)] }
+        if ($n -ge 10) { $s += '十' }
+        if ($n % 10) { $s += $c[$n % 10] }
+        return $s + '组'
+    }
+    return $t
+}
+# 一组, 二组 ... first, then 甲乙丙丁, then the others in the order they came. The report page sorts the same way.
+function Get-GroupRank([string]$key) {
+    $c = '零一二三四五六七八九'
+    if ($key -match '^([一二三四五六七八九]?)(十?)([一二三四五六七八九]?)组$' -and $key -ne '组') {
+        if (-not $Matches[2]) { return $c.IndexOf($Matches[1]) }
+        return $(if ($Matches[1]) { $c.IndexOf($Matches[1]) } else { 1 }) * 10 + $(if ($Matches[3]) { $c.IndexOf($Matches[3]) } else { 0 })
+    }
+    if ($key.Length -eq 1 -and '甲乙丙丁戊己庚辛壬癸'.Contains($key)) { return 100 + '甲乙丙丁戊己庚辛壬癸'.IndexOf($key) }
+    return 200
+}
+function Get-SortedKeys($keys) {
+    $at = 0
+    return @(foreach ($k in $keys) { [PSCustomObject]@{ Key = $k; Rank = (Get-GroupRank $k); At = $at++ } }) | Sort-Object Rank, At | ForEach-Object { $_.Key }
+}
+
+# Makes the group part of a name say the groups of the ticked orders: with 九组 and 十组 ticked, 九组 -> 九组-十组;
+# with only 九组 ticked, 九组十组混合 -> 九组. A name that already says just these groups stays as it is.
+# $says: what each ticked order says (Get-OrderGroup), '' when it says nothing; then the groups of the name stay too.
+function Get-TickedPart([string]$part, [string[]]$says) {
+    $label = @{}; $want = @()
+    foreach ($t in $says) { if ($t) { $k = Get-GroupKey $t; if (-not $label.ContainsKey($k)) { $label[$k] = $t; $want += $k } } }
+    if ($want.Count -eq 0) { return $part }
+    $one = '(?:[一二三四五六七八九十百大小红橙黄绿青蓝紫白黑粉金银]{1,3}组|特殊组|(?<!\d)\d{1,2}组|[甲乙丙丁戊己庚辛壬癸]组?)'
+    $have = @()
+    foreach ($m in [regex]::Matches($part, $one)) { $k = Get-GroupKey $m.Value; if ($have -notcontains $k) { $have += $k }; $label[$k] = $m.Value }
+    if ($have.Count -eq 0) {
+        # A date, 补图 and the like. A date says nothing about the group; other words stay in front.
+        if ($part -match '补') { return $part }
+        $text = @(Get-SortedKeys $want | ForEach-Object { $label[$_] }) -join '-'
+        if (-not $part -or $part -match '^(20\d\d\s*[.\-_年]\s*)?\d{1,2}\s*[.\-_月]\s*\d{1,2}\s*[日号]?$') { return $text }
+        return "$part $text"
+    }
+    if (@($says | Where-Object { -not $_ }).Count) { foreach ($k in $have) { if ($want -notcontains $k) { $want += $k } } }
+    if ($want.Count -eq $have.Count -and @($want | Where-Object { $have -notcontains $_ }).Count -eq 0) { return $part }
+    $text = @(Get-SortedKeys $want | ForEach-Object { $label[$_] }) -join '-'
+    $script:TickedFirst = $true
+    $new = [regex]::Replace($part, "$one(?:[\s\-、，,;；+&和/]*$one)*(?:\s*(?:混合|混|拼))?", { if ($script:TickedFirst) { $script:TickedFirst = $false; return $text }; return ' ' })
+    return ($new -replace '\s+', ' ').Trim()
+}
+
 # Group part with 提前打印 in front when it is printed ahead, the way the report page reads it. 提前 and its date in the
 # folder's own name are taken out first, so they are neither said twice nor said on the day itself.
-function Get-NameGroup([string]$path, $folders, [DateTime]$today) {
+# $says: the groups of the ticked orders, see Get-TickedPart; left out = the folder's own name is used.
+function Get-NameGroup([string]$path, $folders, [DateTime]$today, [string[]]$says = @()) {
     $early = Get-EarlyPrint $path $folders $today
     $leaf = Split-Path -Leaf $path
     if ($leaf -match '提前' -or $null -ne $early) {
@@ -174,7 +228,7 @@ function Get-NameGroup([string]$path, $folders, [DateTime]$today) {
             return ' '
         }).Trim()
     }
-    $group = Get-GroupPart $leaf $folders
+    $group = Get-TickedPart (Get-GroupPart $leaf $folders) $says
     if ($null -eq $early) { return $(if ($group) { $group } else { Split-Path -Leaf $path }) }
     return "提前打印$early $group".Trim()
 }

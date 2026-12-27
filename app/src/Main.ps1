@@ -19,6 +19,8 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Update.ps1')
 . (Join-Path $PSScriptRoot 'PrintFolder.ps1')
 . (Join-Path $PSScriptRoot 'Laid.ps1')
+. (Join-Path $PSScriptRoot 'Sort.ps1')
+. (Join-Path $PSScriptRoot 'SortUi.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
@@ -76,9 +78,11 @@ $iconPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'app.ico'
 if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon $iconPath } catch { } }
 
 # Header
-$lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,22'
+$lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,18'; $lblDir.AutoSize = $false; $lblDir.AutoEllipsis = $true
+$lblDir.Size = New-Object System.Drawing.Size(570, 40); $lblDir.TextAlign = 'MiddleLeft'; $lblDir.Anchor = 'Top,Left,Right'
 $txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
-$txtDir.Size = New-Object System.Drawing.Size(640, 20); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
+$txtDir.Size = New-Object System.Drawing.Size(560, 24); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
+$btnSort = New-FlatButton '整理分组' $false; $btnSort.Width = 92; $btnSort.Location = '610,26'; $btnSort.Anchor = 'Top,Right'
 $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '710,26'; $btnPick.Anchor = 'Top,Right'
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
 $btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
@@ -158,7 +162,7 @@ $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stoppin
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
 $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
@@ -166,6 +170,10 @@ if ($uiScale -gt 1) { foreach ($n in @('left', 'miss')) { $grid.Columns[$n].Widt
 if ($uiScale -ge 1.4) {
     try {
         $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
+        # Fitted to the screen before it grows: Windows cuts a window that is larger than the screen, and then the
+        # parts that belong at the bottom would end up below its edge (200% on a 1920 x 1080 screen).
+        $fit = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $form.Size = New-Object System.Drawing.Size ([int][Math]::Min($form.Width, $fit.Width / $uiScale)), ([int][Math]::Min($form.Height, $fit.Height / $uiScale))
         $form.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale))
         foreach ($n in @('pick', 'num', 'name', 'psd', 'state')) { $grid.Columns[$n].Width = [int]($grid.Columns[$n].Width * $uiScale) }
         $grid.RowTemplate.Height = [int](36 * $uiScale); $grid.ColumnHeadersHeight = [int](34 * $uiScale)
@@ -282,7 +290,7 @@ function Read-OpenDoc {
         if (-not (Test-Path -LiteralPath $file)) { return }
         if (((Get-Date) - [System.IO.File]::GetLastWriteTime($file)).TotalHours -gt 12) { Set-OpenDoc $null; return }   # another day's document
         $d = ConvertFrom-Json ([System.IO.File]::ReadAllText($file))
-        $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }) }
+        $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }); Says = @($d.Says | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ }) }
     } catch { }
 }
 # Numbers of this group that were sent into the document still open in Mengtai. They only get into the name when the
@@ -293,30 +301,38 @@ function Get-OpenDocNumbers {
     if (-not $title -or $title -ne $script:OpenDoc.Title) { return @() }   # closed, or saved under a name by hand
     return @($script:OpenDoc.Numbers)
 }
+# The groups of these numbers. A document remembered by an older version does not say them: looked up by number.
+function Get-OpenDocSays([int[]]$nums) {
+    if (-not $nums -or $nums.Count -eq 0) { return @() }
+    $says = @($script:OpenDoc.Says | Where-Object { $null -ne $_ }); if ($says.Count) { return $says }
+    return @($script:Folders | Where-Object { $null -ne $_.Number -and $nums -contains $_.Number } | ForEach-Object { Get-OrderGroup $_.Name } | Select-Object -Unique)
+}
+function Get-RowSays($rows) { return @($rows | ForEach-Object { Get-OrderGroup $_.Tag.Name } | Select-Object -Unique) }
 # After a run that did not end with a saved file: remembers what the open document holds.
 function Save-OpenDoc($rows) {
     $nums = @($rows | ForEach-Object { $_.Tag.Number })
     if ($nums.Count -eq 0) { return }
     $title = ''; try { $title = Get-DtpDocName } catch { }
-    $group = $script:GroupDir; $old = @()
+    $group = $script:GroupDir; $old = @(); $says = @(Get-RowSays $rows)
     if ($script:OpenDoc) {
-        $old = @($script:OpenDoc.Numbers)
+        $old = @($script:OpenDoc.Numbers); $says = @(@(Get-OpenDocSays $old) + $says | Select-Object -Unique)
         if ($script:OpenDoc.Group -ne $group) { $group = '' }   # two groups in one document: no name of our own
     }
-    Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Title = $title }
+    Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Says = $says; Title = $title }
 }
 
-# The name for a document that holds these folder numbers: 5 丙 18-20.
-function Get-NameFor([int[]]$nums) {
+# The name for a document that holds these folder numbers of these groups: 5 丙 18-20.
+function Get-NameFor([int[]]$nums, [string[]]$says = @()) {
     if (-not $nums -or $nums.Count -eq 0 -or -not $script:GroupDir) { return '' }
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
     $day = Get-DayFolder
     $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
-    return Get-SuggestedName (Get-NextSequence $names) (Get-NameGroup $script:GroupDir $script:Folders (Get-Date)) (Get-RangeText $all $nums $script:Folders)
+    return Get-SuggestedName (Get-NextSequence $names) (Get-NameGroup $script:GroupDir $script:Folders (Get-Date) $says) (Get-RangeText $all $nums $script:Folders)
 }
 # The name always follows the ticks, nothing else.
 function Update-SuggestedName {
-    $txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number })
+    $rows = @(Get-CheckedRows)
+    $txtName.Text = Get-NameFor @($rows | ForEach-Object { $_.Tag.Number }) (Get-RowSays $rows)
     $script:LastSuggested = $txtName.Text
 }
 
@@ -328,6 +344,12 @@ function Get-SentLog {
         foreach ($line in [System.IO.File]::ReadAllLines($script:SentLogPath)) {
             $parts = $line -split "`t"
             if ($parts.Count -ge 2) { $map[$parts[0]] = $parts[1] }
+        }
+        # Sent before it was sorted into its group folder: still the same order.
+        $moved = Get-MovedPaths
+        foreach ($p in @($moved.Keys)) {
+            if ($map.ContainsKey($p)) { continue }
+            $o = @(Get-FormerPaths $moved $p | Where-Object { $map.ContainsKey($_) }); if ($o.Count) { $map[$p] = $map[$o[0]] }
         }
     }
     return $map
@@ -498,7 +520,7 @@ function Start-Batch {
             $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
             $inText = "`n`n这个文档里已经有之前发送的 $(Get-RangeText $all $in $script:Folders)，还没存过。"
             if ($typed) { $inText += "文档名是自己填的【$($txtName.Text)】，不会跟着改。" }
-            else { $docName = Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in); $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
+            else { $docName = Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in) @(@(Get-RowSays $rows) + @(Get-OpenDocSays $in)); $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
         }
         $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。$inText`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
         if ($ans -ne 'Yes') { return }
@@ -521,7 +543,7 @@ function Start-Batch {
 
     if ($docName) { $txtName.Text = $docName; $script:LastSuggested = $docName }
     $script:Running = $true
-    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
+    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
     $btnStop.Enabled = $true
     $lblStatus.Text = '运行中…不要动鼠标键盘。按 Esc 停止。'
     $form.WindowState = 'Minimized'
@@ -568,7 +590,7 @@ function Start-Batch {
         $script:Running = $false
         $mini.Hide()
         $form.WindowState = 'Normal'; $form.Activate()
-        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
+        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
         $btnStop.Enabled = $false
     }
     # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
@@ -602,7 +624,7 @@ function Start-Batch {
         } catch { $saveMsg += "`n自动存文件出错：$($_.Exception.Message)`n剩下的请在蒙泰里手动完成。" }
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
-        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$(Get-NameFor @(Get-OpenDocNumbers))】。" }
+        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$($in = @(Get-OpenDocNumbers); Get-NameFor $in @(Get-OpenDocSays $in))】。" }
         elseif ($sentRows.Count -gt 0) { $saveMsg += "`n已经发送的 $($sentRows.Count) 个在蒙泰的文档里，还没存。接着排：清空排版列表，别关文档，再点【开始排版】，问到文档时选【是】。" }
     }
     $path = $null; $reportError = $null
@@ -742,6 +764,9 @@ foreach ($m in $script:UpdateModes) {
 $menuCheck = $menu.Items.Add('检查更新')
 $menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
 [void]$menu.Items.Add('-')
+$menuUndo = $menu.Items.Add('撤回上次整理分组…')
+$menuUndo.Add_Click({ Start-SortUndo })
+[void]$menu.Items.Add('-')
 $menuWhere = $menu.Items.Add(''); $menuWhere.Enabled = $false
 $menuFolder = $menu.Items.Add('换一个打印文件夹…')
 $menuFolder.Add_Click({
@@ -752,6 +777,7 @@ function Show-Menu {
     $p = $script:PrintFolder
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
     $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
+    $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
     $now = Get-UpdateMode; foreach ($i in $menu.Items) { if ($i.Tag) { $i.Checked = ($i.Tag -eq $now) } }
     $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
 }
@@ -772,6 +798,7 @@ $btnPick.Add_Click({
     if ($script:GroupDir) { $dlg.SelectedPath = $script:GroupDir }
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
+$btnSort.Add_Click({ Start-SortWindow })
 $btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir } })
 $btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })

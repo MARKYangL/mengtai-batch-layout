@@ -167,3 +167,20 @@ Describe '提前打印写进文档名' {
         Get-NameGroup 'C:\x\提前打印12.31\红组' $red ([DateTime]'2027-01-01') | Should Be '红组'
     }
 }
+
+Describe '文档名跟着勾的单：几个组一起打' {
+    function New-Named([string[]]$names) { $names | ForEach-Object { [void]($_ -match '-(\d+)，'); [PSCustomObject]@{ Number = [int]$Matches[1]; Name = $_ } } }
+    $nine = 'GOFO-9，九组多件', 'GOFO-19，九组多件', 'GOFO-29，九组多件'; $ten = 'GOFO-10，十组多件', 'GOFO-20，十组多件', 'GOFO-30，十组多件'; $no = 'GOFO-40，混款'; $bing = 'GOFO-丙-8，混款'
+    foreach ($c in @(
+        @('九组', ($nine + $ten), '九组-十组 9-30'), @('九组十组', $nine, '九组 9-29'), @('九组-十组', $ten, '十组 10-30'), @('九组十组混合', $nine, '九组 9-29'), @('九组十组混合', ($nine + $ten), '九组十组混合 9-30'),
+        @('九组-十组混合 9-30', $ten, '十组 10-30'), @('九组', $nine, '九组 9-29'), @('9组', $nine, '9组 9-29'), @('9组10组', $ten, '10组 10-30'), @('十组', ($ten + $nine), '九组-十组 9-30'),
+        @('九组', ($nine + $no), '九组 9-29、40'), @('九组十组', ($nine + $no), '九组十组 9-29、40'), @('九组', ($nine + $ten + $no), '九组-十组 9-30、40'),
+        @('12.26', ($nine + $ten), '九组-十组 9-30'), @('早上的', $nine, '早上的 九组 9-29'), @('补图', $nine, '补图 9-29'), @('丙组', @($bing), '丙组 8'), @('丙', @($bing), '丙 8'), @('丙', (@($bing) + $nine), '九组-丙 8、9-29'),
+        @('提前打印12.27\九组', ($nine + $ten), '提前打印 九组-十组 9-30'), @('提前打印12.27\九组十组', $ten, '提前打印 十组 10-30'), @('提前打12.28 九组', ($nine + $ten), '提前打印12.28 九组-十组 9-30'), @('七组第2批', $nine, '九组第2批 9-29'))) {
+        It "$($c[0])，勾 $(@($c[1]).Count) 个 -> $($c[2])" {
+            $all = @(New-Named ($nine + $ten + $no + $bing)); $sel = @(New-Named $c[1]); $says = [string[]]@($sel | ForEach-Object { Get-OrderGroup $_.Name })
+            "$(Get-NameGroup "C:\x\$($c[0])" $all ([DateTime]'2026-12-26 14:00') $says) $(Get-RangeText @($all | ForEach-Object { $_.Number }) @($sel | ForEach-Object { $_.Number }) $all)" | Should Be $c[2]
+        }
+    }
+    It '一个都没勾：还是文件夹自己的名字' { Get-NameGroup 'C:\x\九组十组' @() ([DateTime]'2026-12-26') @() | Should Be '九组十组' }
+}
