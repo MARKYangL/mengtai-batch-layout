@@ -17,6 +17,7 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
 . (Join-Path $PSScriptRoot 'Update.ps1')
+. (Join-Path $PSScriptRoot 'Tools.ps1')
 . (Join-Path $PSScriptRoot 'PrintFolder.ps1')
 . (Join-Path $PSScriptRoot 'Laid.ps1')
 . (Join-Path $PSScriptRoot 'Sort.ps1')
@@ -88,7 +89,6 @@ $btnSort = New-FlatButton '整理分组' $false; $btnSort.Width = 92; $btnSort.L
 $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '710,26'; $btnPick.Anchor = 'Top,Right'
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
 $btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
-$lnkNew = New-TextLink '有新版，点这里更新'; $lnkNew.Font = $smallFont; $lnkNew.Location = '768,62'; $lnkNew.Anchor = 'Top,Right'; $lnkNew.Visible = $false
 $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
 
 # List card
@@ -164,7 +164,7 @@ $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stoppin
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
 $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lblVer, $cardList, $cardRun))
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
@@ -647,8 +647,7 @@ function Start-Batch {
 }
 
 # ---------- updates (when to look is decided in Update.ps1) ----------
-function Show-NewVersion {
-    $lnkNew.Visible = [bool]$script:NewVersion
+function Show-Checked {
     if ($lblStatus.Text -eq '正在检查更新…') { $lblStatus.Text = '' }
 }
 
@@ -657,6 +656,8 @@ function Get-ReopenState {
     return @{
         Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
         Tpf = $chkTpf.Checked; Prn = $chkPrn.Checked; Method = $cmbMethod.SelectedIndex; Minimized = ($form.WindowState -eq 'Minimized')
+        Maximized = ($form.WindowState -eq 'Maximized'); Behind = ($null -eq [System.Windows.Forms.Form]::ActiveForm)
+        Place = $(if ($form.WindowState -eq 'Normal') { $b = $form.Bounds; @($b.X, $b.Y, $b.Width, $b.Height) } else { $b = $form.RestoreBounds; @($b.X, $b.Y, $b.Width, $b.Height) })
     }
 }
 
@@ -668,8 +669,8 @@ function Restart-ForUpdate {
         Save-Reopen (Get-ReopenState)
         Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -UpdateNow' -f $start)
     } catch {
-        Clear-Reopen; $script:NewVersion = ''; Show-NewVersion
-        Show-Info "没法自己重开：$($_.Exception.Message)`n`n关掉程序再打开就会更新。"
+        Clear-Reopen; $script:NewVersion = ''
+        $lblStatus.Text = '有新版，但没法自己重开。关掉程序再打开就会换上。'; $lblStatus.ForeColor = $ink
         return
     }
     $form.Close()
@@ -694,7 +695,22 @@ function Restore-Reopen {
         $txtName.Text = $s.Name
     }
     $lblStatus.Text = $(if ($s.From -ne $script:AppVersion) { "已更新到 $($script:AppVersion)。" } else { "这次没更新成，还是原来的版本 $($script:AppVersion)，照常能用。" })
-    if ($s.Minimized) { $form.WindowState = 'Minimized' }
+    # The window where it was, and behind what the user had in front.
+    try {
+        $p = @($s.Place)
+        if ($p.Count -eq 4) {
+            $r = New-Object System.Drawing.Rectangle $p[0], $p[1], $p[2], $p[3]
+            if (@([System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.WorkingArea.IntersectsWith($r) }).Count) { $form.Bounds = $r }
+        }
+    } catch { }
+    if ($s.Minimized) { $form.WindowState = 'Minimized' } elseif ($s.Maximized) { $form.WindowState = 'Maximized' }
+    if ($s.Behind -and -not $s.Minimized) { $form.SendToBack() }
+}
+# start.ps1 put the version before this one back, because the new one did not open. The details stay in rolled_back.txt.
+function Show-RolledBack {
+    $f = Join-Path $script:DataDir 'rolled_back.txt'
+    if (-not (Test-Path -LiteralPath $f) -or ((Get-Date) - [System.IO.File]::GetLastWriteTime($f)).TotalMinutes -gt 5) { return }
+    $lblStatus.Text = "新版这次没打开，已经换回原来的 $($script:AppVersion)，照常能用。"; $lblStatus.ForeColor = $ink
 }
 
 # ---------- which 当天打印文件 (looked for in PrintFolder.ps1) ----------
@@ -761,15 +777,8 @@ $menu.Font = $uiFont
 $menuPlans = $menu.Items.Add('查漏单…')
 $menuPlans.Add_Click({ Start-PlanWindow })
 [void]$menu.Items.Add('-')
-$menuTitle = $menu.Items.Add('什么时候检查更新'); $menuTitle.Enabled = $false
-foreach ($m in $script:UpdateModes) {
-    $item = $menu.Items.Add($m[1]); $item.Tag = $m[0]
-    $item.Add_Click({
-        try { Set-UpdateMode $this.Tag } catch { Show-Info "设置没存上：$($_.Exception.Message)" }
-    })
-}
-[void]$menu.Items.Add('-')
-$menuCheck = $menu.Items.Add('检查更新')
+$menuTitle = $menu.Items.Add('更新是全自动的，不用管'); $menuTitle.Enabled = $false
+$menuCheck = $menu.Items.Add('马上检查更新')
 $menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
 [void]$menu.Items.Add('-')
 $menuUndo = $menu.Items.Add('撤回上次整理分组…')
@@ -781,22 +790,27 @@ $menuFolder.Add_Click({
     $p = Select-FolderByHand $script:PrintFolder
     if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
 })
+[void]$menu.Items.Add('-')
+$menuTools = $menu.Items.Add('另外两个工具'); $menuTools.Enabled = $false
+$menuPlugin = $menu.Items.Add('安装打印计划插件')
+$menuPlugin.Add_Click({ $lblStatus.Text = '正在下载插件的安装文件…'; $lblStatus.ForeColor = $ink; Start-PluginInstall })
+$menuReport = $menu.Items.Add('打开统计网页（打印米数）')
+$menuReport.Add_Click({ Open-ReportPage })
 function Show-Menu {
     $p = $script:PrintFolder
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
     $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
     $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
-    $now = Get-UpdateMode; foreach ($i in $menu.Items) { if ($i.Tag) { $i.Checked = ($i.Tag -eq $now) } }
+    $s = Get-PluginState; $menuPlugin.Text = Get-PluginMenuText $s; $menuPlugin.Enabled = ($s.State -ne 'loaded')
     $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
 }
 $btnSettings.Add_Click({ if (-not $script:Busy) { Show-Menu } })
-$lnkNew.Add_LinkClicked({ Restart-ForUpdate })
 
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus) } catch { } })
-$form.Add_Shown({ Read-OpenDoc; try { Restore-Reopen } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus); $say = Invoke-PluginTick; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $ink } } catch { } })
+$form.Add_Shown({ Read-OpenDoc; try { Restore-Reopen; Show-RolledBack } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
 # ---------- events ----------
@@ -848,5 +862,6 @@ $grid.Add_CellDoubleClick({
     Show-Info $text
 })
 
+try { Save-InstallDir $script:InstallDir } catch { }
 try { Repair-Shortcuts $script:InstallDir (Get-ShortcutFolders) } catch { }
 [void]$form.ShowDialog()

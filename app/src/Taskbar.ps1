@@ -96,6 +96,16 @@ public static class MtTaskbar {
             return new string[] { path.ToString(), Take((IMtPropertyStore)link, Id), arguments.ToString(), icon + "," + n };
         } finally { Marshal.ReleaseComObject(link); }
     }
+    // A new shortcut. Unlike WScript.Shell it takes Chinese names on a Windows that is not set to Chinese.
+    public static void NewShortcut(string lnk, string target, string folder, string id) {
+        object link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+        try {
+            var l = (IMtShellLink)link;
+            l.SetPath(target); l.SetWorkingDirectory(folder); l.SetIconLocation(target, 0);
+            try { var s = (IMtPropertyStore)link; Put(s, Id, id); s.Commit(); } catch { }
+            ((IPersistFile)link).Save(lnk, true);
+        } finally { Marshal.ReleaseComObject(link); }
+    }
     // Gives a shortcut the id. With a target it also opens that from now on.
     public static void FixShortcut(string lnk, string id, string target, string folder) {
         object link = Open(lnk, 2);

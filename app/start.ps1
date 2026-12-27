@@ -1,13 +1,14 @@
 ﻿# 启动器：检查 GitHub 新版本（有就更新）→ 整理安装文件夹 → 打开程序。连不上网就直接用现有版本。
 # 安装文件夹里只留：蒙泰批量排版.exe、使用说明.txt、隐藏的 app 文件夹。
-# -UpdateNow：程序自己要求更新后重开（设置里选了「只手动」也更新）。
+# 更新全自动，不问也不弹窗；新版打不开就换回旧版，那个版本以后不再自己装。
+# -UpdateNow：程序自己要求更新后重开；以前打不开过的版本也再试一次。
 param([switch]$UpdateNow)
 $ErrorActionPreference = 'Stop'
 $app = $PSScriptRoot                         # ...\<安装文件夹>\app
 $base = Split-Path -Parent $app              # ...\<安装文件夹>
 $repoZip = 'https://codeload.github.com/MARKYangL/mengtai-batch-layout/zip/refs/heads/main'
 $exe = Join-Path $base '蒙泰批量排版.exe'
-$dataDir = Join-Path $env:APPDATA 'mengtai_batch'   # settings, shared with src\Update.ps1
+$dataDir = Join-Path $env:APPDATA 'mengtai_batch'   # shared with src\Update.ps1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Namespace MtStart -Name Console -MemberDefinition @'
@@ -31,10 +32,9 @@ function Copy-Tree([string]$from, [string]$to, [string[]]$skip = @()) {
     }
 }
 
-# The setting made in the window. Anything but 'manual' means: look when the tool opens.
-function Test-WantUpdate([string]$dir, [bool]$now) {
-    if ($now) { return $true }
-    try { return ([System.IO.File]::ReadAllText((Join-Path $dir 'update_mode.txt')).Trim() -ne 'manual') } catch { return $true }
+function Read-Data([string]$name) { try { return [System.IO.File]::ReadAllText((Join-Path $dataDir $name)).Trim() } catch { return '' } }
+function Write-Data([string]$name, [string]$text) {
+    try { if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }; [System.IO.File]::WriteAllText((Join-Path $dataDir $name), $text) } catch { }
 }
 
 $script:Updated = $false
@@ -54,7 +54,9 @@ function Update-Tool {
         $newApp = Join-Path $src 'app'
         $newVerFile = Join-Path $newApp 'version.txt'
         if (-not (Test-Path -LiteralPath $newVerFile)) { return }
-        if ((Get-Content -LiteralPath $newVerFile -Raw).Trim() -eq $localVer) { return }
+        $newVer = (Get-Content -LiteralPath $newVerFile -Raw).Trim()
+        if ($newVer -eq $localVer) { return }
+        if (-not $UpdateNow -and $newVer -eq (Read-Data 'bad_version.txt')) { return }
 
         $backup = Join-Path $app '_backup'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
@@ -68,7 +70,7 @@ function Update-Tool {
 
 # Removes files left in the install folder by the older layout, and hides the app folder.
 function Clear-OldLayout {
-    foreach ($n in @('src', 'tests', 'probe', '_backup', 'start.ps1', 'version.txt', 'app.ico', 'README.txt', 'run_tests.bat', '.gitignore', 'run_batch_layout.bat')) {
+    foreach ($n in @('src', 'tests', 'probe', '_backup', 'start.ps1', 'version.txt', 'app.ico', 'README.txt', 'run_tests.bat', '.gitignore', 'run_batch_layout.bat', '安装蒙泰批量排版.bat')) {
         $p = Join-Path $base $n
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -106,12 +108,19 @@ static class MengtaiLauncher {
     Set-Content -LiteralPath $marker -Value 'ok'
 
     $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '蒙泰批量排版.lnk'
-    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-    $sc.TargetPath = $exe; $sc.WorkingDirectory = $base; $sc.IconLocation = "$exe,0"
-    $sc.Save()
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $sc = $shell.CreateShortcut($lnk)
+        $sc.TargetPath = $exe; $sc.WorkingDirectory = $base; $sc.IconLocation = "$exe,0"
+        $sc.Save()
+        if ($shell.CreateShortcut($lnk).TargetPath -ne $exe) { throw 'wrong target' }
+    } catch {   # a Windows that is not set to Chinese: WScript.Shell cannot write these names
+        . (Join-Path $app 'src\Taskbar.ps1')
+        [MtTaskbar]::NewShortcut($lnk, $exe, $base, $script:AppId)
+    }
 }
 
-if (Test-WantUpdate $dataDir $UpdateNow) { try { Update-Tool } catch { } }
+try { Update-Tool } catch { }
 try { Install-Launcher } catch { Show-Problem "生成桌面启动图标失败：$($_.Exception.Message)" }
 try { Clear-OldLayout } catch { }
 
@@ -127,10 +136,10 @@ $code = Start-Main
 $backup = Join-Path $app '_backup'
 if ($script:Updated -and $code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 20 -and (Test-Path -LiteralPath $backup)) {
     $first = $script:MainOutput
-    # Remembered, so the hourly update does not put the same version back by itself.
-    try { if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }; Copy-Item -LiteralPath (Join-Path $app 'version.txt') -Destination (Join-Path $dataDir 'bad_version.txt') -Force } catch { }
+    # Remembered, so the same version is not put back by itself. The window says it in one line (Show-RolledBack in Main.ps1).
+    Write-Data 'bad_version.txt' ([System.IO.File]::ReadAllText((Join-Path $app 'version.txt')).Trim())
+    Write-Data 'rolled_back.txt' ("$(Get-Date -Format 'yyyy-MM-dd HH:mm') $(Read-Data 'bad_version.txt')`r`n" + (Get-Tail $first))
     Copy-Tree $backup $app
-    Show-Problem ("新版本打不开，已经退回上一个版本，点确定继续用旧版。`n请把这个窗口拍照发给开发者：`n`n" + (Get-Tail $first))
     $code = Start-Main
 }
 if ($code -ne 0) { Show-Problem ("程序出错退出了。请把这个窗口拍照发给开发者：`n`n" + (Get-Tail $script:MainOutput)) }

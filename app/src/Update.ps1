@@ -1,6 +1,7 @@
-﻿# When the tool looks for a new version, and what is kept while it closes and opens again. Dot-source this file.
-# The new version itself is put in place by app\start.ps1; this file only looks and decides. Needs Show-Ask,
-# Show-Info, Show-NewVersion and Restart-ForUpdate from Main.ps1, and $script:AppVersion.
+﻿# Updates are automatic: the tool looks when it opens (app\start.ps1) and every hour while it is open, and changes itself
+# once nobody has used the PC for a while, never during a run. Here: looking, deciding, and what is kept while it closes
+# and opens again. Dot-source this file. Needs Show-Ask, Show-Info, Show-Checked and Restart-ForUpdate from Main.ps1,
+# and $script:AppVersion.
 
 $script:DataDir = Join-Path $(if ($env:APPDATA) { $env:APPDATA } else { [System.IO.Path]::GetTempPath() }) 'mengtai_batch'
 $script:UpdateUrl = 'https://codeload.github.com/MARKYangL/mengtai-batch-layout/zip/refs/heads/main'
@@ -43,20 +44,10 @@ public static class MtUpdate {
 function Get-IdleSeconds { return [MtUpdate]::IdleSeconds() }
 function Start-UpdateDownload { return [MtUpdate]::Download($script:UpdateUrl) }
 
-# ---------- the setting: open = when opened, hourly = also every hour, manual = only when asked ----------
-$script:UpdateModes = @(@('open', '打开程序时'), @('hourly', '打开时，之后每小时自动'), @('manual', '只在我点「检查更新」时'))
-
-function Get-UpdateMode {
-    $f = Join-Path $script:DataDir 'update_mode.txt'
-    try { $m = [System.IO.File]::ReadAllText($f).Trim() } catch { return 'open' }
-    if (@($script:UpdateModes | Where-Object { $_[0] -eq $m }).Count -eq 0) { return 'open' }
-    return $m
-}
 function Write-DataFile([string]$name, [string]$text) {
     if (-not (Test-Path -LiteralPath $script:DataDir)) { New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null }
     [System.IO.File]::WriteAllText((Join-Path $script:DataDir $name), $text)
 }
-function Set-UpdateMode([string]$mode) { Write-DataFile 'update_mode.txt' $mode }
 
 # ---------- looking ----------
 # The version number inside the downloaded zip, or $null when it is not a usable download.
@@ -95,16 +86,15 @@ function Invoke-UpdateTick([bool]$free) {
         $asked = $script:UpdateAsked
         $script:UpdateTask = $null; $script:UpdateAsked = $false
         if ($found) { $script:NewVersion = $(if ($found -ne $script:AppVersion) { $found } else { '' }) }
-        Show-NewVersion
+        if ($asked) { Show-Checked }
         if (-not $asked) { return }
         if (-not $found) { Show-Info '现在连不上网，没法检查更新。现在的版本照常能用。'; return }
         if (-not $script:NewVersion) { Show-Info "已经是最新版（$($script:AppVersion)）。"; return }
-        $text = "有新版 $found，现在用的是 $($script:AppVersion)。`n`n现在更新吗？程序会关掉再自己打开，选的文件夹、勾选和文档名都会留着。"
-        if (Test-BadVersion $found) { $text = "这个新版上次在这台电脑上打不开，已经退回过旧版。`n`n" + $text }
-        if ((Show-Ask $text 'YesNo') -eq 'Yes') { Restart-ForUpdate }
+        # The press was the yes. Only a version that did not open here before is worth a question.
+        if ((Test-BadVersion $found) -and (Show-Ask "新版 $found 上次在这台电脑上打不开，已经退回过旧版。`n`n再试一次吗？" 'YesNo') -ne 'Yes') { return }
+        Restart-ForUpdate
         return
     }
-    if ((Get-UpdateMode) -ne 'hourly') { return }
     if ($script:NewVersion -and -not (Test-BadVersion $script:NewVersion) -and (Get-IdleSeconds) -ge $script:IdleBeforeSwap) { Restart-ForUpdate; return }
     if (((Get-Date) - $script:LastUpdateCheck).TotalMinutes -ge 60) { Start-UpdateCheck $false }
 }
