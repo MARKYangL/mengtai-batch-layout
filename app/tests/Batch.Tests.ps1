@@ -55,7 +55,7 @@ function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2
     New-Item -ItemType Directory -Path $script:GroupDir -Force | Out-Null
     $rows = @($script:Folders | ForEach-Object { @{ Tag = $_; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } } })
     $script:grid = @{ Rows = $rows; ReadOnly = $false }
-    foreach ($n in 'btnStart', 'btnPick', 'btnSort', 'btnRefresh', 'btnStop', 'lblStatus') { Set-Variable -Scope Script -Name $n -Value @{ Enabled = $true; Text = ''; ForeColor = '' } }
+    foreach ($n in 'btnStart', 'btnPick', 'btnSort', 'btnPlans', 'btnRefresh', 'btnStop', 'lblStatus') { Set-Variable -Scope Script -Name $n -Value @{ Enabled = $true; Text = ''; ForeColor = '' } }
     $script:txtName = @{ Text = '1 test' }; $script:chkTpf = @{ Checked = $true }; $script:chkPrn = @{ Checked = $true }
     $script:cmbMethod = @{ SelectedIndex = 0 }
     $script:form = New-Object PSObject -Property @{ WindowState = '' }; $script:form | Add-Member ScriptMethod Activate { }

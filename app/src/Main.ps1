@@ -21,6 +21,8 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Laid.ps1')
 . (Join-Path $PSScriptRoot 'Sort.ps1')
 . (Join-Path $PSScriptRoot 'SortUi.ps1')
+. (Join-Path $PSScriptRoot 'Plans.ps1')
+. (Join-Path $PSScriptRoot 'PlansUi.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
@@ -79,9 +81,10 @@ if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Dra
 
 # Header
 $lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,18'; $lblDir.AutoSize = $false; $lblDir.AutoEllipsis = $true
-$lblDir.Size = New-Object System.Drawing.Size(570, 40); $lblDir.TextAlign = 'MiddleLeft'; $lblDir.Anchor = 'Top,Left,Right'
+$lblDir.Size = New-Object System.Drawing.Size(470, 40); $lblDir.TextAlign = 'MiddleLeft'; $lblDir.Anchor = 'Top,Left,Right'
 $txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
 $txtDir.Size = New-Object System.Drawing.Size(560, 24); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
+$btnPlans = New-FlatButton '查漏单' $false; $btnPlans.Width = 92; $btnPlans.Location = '510,26'; $btnPlans.Anchor = 'Top,Right'
 $btnSort = New-FlatButton '整理分组' $false; $btnSort.Width = 92; $btnSort.Location = '610,26'; $btnSort.Anchor = 'Top,Right'
 $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '710,26'; $btnPick.Anchor = 'Top,Right'
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
@@ -150,7 +153,7 @@ $cmbMethod.Location = '536,17'; $cmbMethod.Width = 210
 $chkTpf = New-Object MtSwitch; $chkTpf.Text = '完成后存排版文件 .tpf'; $chkTpf.Checked = $true
 $chkTpf.Location = '18,62'; $chkTpf.Width = 220; $chkTpf.BackColor = $paper
 $chkPrn = New-Object MtSwitch; $chkPrn.Text = '完成后生成打印文件 .prn'; $chkPrn.Checked = $true
-$chkPrn.Location = '250,62'; $chkPrn.Width = 240; $chkPrn.BackColor = $paper
+$chkPrn.Location = '250,62'; $chkPrn.Width = 280; $chkPrn.BackColor = $paper
 
 $progress = New-Object MtProgress
 $progress.Location = '18,106'; $progress.Width = 650; $progress.Anchor = 'Bottom,Left,Right'; $progress.Visible = $false
@@ -162,7 +165,7 @@ $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stoppin
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
 $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnPlans, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
@@ -185,6 +188,9 @@ if ($form.Width -gt $wa.Width -or $form.Height -gt $wa.Height) {
     $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
     $form.Size = New-Object System.Drawing.Size ([Math]::Min($form.Width, $wa.Width)), ([Math]::Min($form.Height, $wa.Height))
 }
+# These three size themselves to their letters, so with larger letters they ran into each other.
+$x = $cardList.ClientSize.Width - [int](18 * $uiScale)
+foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l.Left = $x; $x -= [int](14 * $uiScale) }
 
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
@@ -543,7 +549,7 @@ function Start-Batch {
 
     if ($docName) { $txtName.Text = $docName; $script:LastSuggested = $docName }
     $script:Running = $true
-    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
+    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnPlans.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
     $btnStop.Enabled = $true
     $lblStatus.Text = '运行中…不要动鼠标键盘。按 Esc 停止。'
     $form.WindowState = 'Minimized'
@@ -590,7 +596,7 @@ function Start-Batch {
         $script:Running = $false
         $mini.Hide()
         $form.WindowState = 'Normal'; $form.Activate()
-        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
+        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnPlans.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
         $btnStop.Enabled = $false
     }
     # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
@@ -799,6 +805,7 @@ $btnPick.Add_Click({
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
 $btnSort.Add_Click({ Start-SortWindow })
+$btnPlans.Add_Click({ Start-PlanWindow })
 $btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir } })
 $btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })

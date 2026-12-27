@@ -44,6 +44,8 @@ public class MtLaid {
     public int FileCount;
     public string[] Unreadable = new string[0];
     public MtMark[] Marks = new MtMark[0];
+    // Every picture of every layout file, for Plans.ps1: where it lay, in which .tpf, when that was saved.
+    public string[] PicPaths = new string[0], PicFiles = new string[0]; public DateTime[] PicTimes = new DateTime[0];
 
     class Tpf { public string Path; public DateTime Time; public long Size; public string[] Pictures; }
     class Hit { public string Path; public Tpf File; }
@@ -67,6 +69,9 @@ public class MtLaid {
             lock (s.gate) { have = s.files.ToArray(); s.Unreadable = s.bad.ToArray(); }
             s.FileCount = have.Length;
             s.Complete = ended && s.Base != "" && look.Result && s.Unreadable.Length == 0;
+            var paths = new List<string>(); var from = new List<string>(); var times = new List<DateTime>();
+            foreach (var t in have) foreach (var p in t.Pictures) { paths.Add(p); from.Add(t.Path); times.Add(t.Time); }
+            s.PicPaths = paths.ToArray(); s.PicFiles = from.ToArray(); s.PicTimes = times.ToArray();
             s.Marks = Compare(have, folders, psd, can, was);
         }, TaskCreationOptions.LongRunning);
         return s;
