@@ -1,8 +1,9 @@
 ﻿# 蒙泰批量排版：界面和主流程。由 app\start.ps1 启动（需要 STA）。
 $ErrorActionPreference = 'Stop'
-# Own taskbar button with our icon (otherwise Windows groups the window under PowerShell).
-Add-Type -Namespace MtApp -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);'
-[void][MtApp.Shell]::SetCurrentProcessExplicitAppUserModelID('MARKYangL.MengtaiBatchLayout')
+# First of all: our own taskbar button (otherwise Windows groups the window under PowerShell).
+. (Join-Path $PSScriptRoot 'Taskbar.ps1')
+[void][MtTaskbar]::SetCurrentProcessExplicitAppUserModelID($script:AppId)
+$script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Win32.ps1')
 . (Join-Path $PSScriptRoot 'Ocr.ps1')
 . (Join-Path $PSScriptRoot 'DragDrop.ps1')
@@ -65,6 +66,8 @@ $script:AppVersion = $version
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = '蒙泰批量排版'
+$form.Add_HandleCreated({ try { Set-TaskbarWindow $form.Handle $script:InstallDir } catch { } })
+$form.Add_HandleDestroyed({ try { Clear-TaskbarWindow $form.Handle } catch { } })
 $form.Size = New-Object System.Drawing.Size(1040, 720)
 $form.MinimumSize = New-Object System.Drawing.Size(860, 560)
 $form.StartPosition = 'CenterScreen'
@@ -810,4 +813,5 @@ $grid.Add_CellDoubleClick({
     Show-Info $text
 })
 
+try { Repair-Shortcuts $script:InstallDir (Get-ShortcutFolders) } catch { }
 [void]$form.ShowDialog()
