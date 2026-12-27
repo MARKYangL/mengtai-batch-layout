@@ -88,6 +88,12 @@ Describe '对照文件夹' {
         New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @((Pic 1), (Pic 2))); [void](Add-Order 'GOFO-18，八组-222222' $early @((Pic 1), (Pic 2)))
         $s = Look; $s[0].Kind | Should Be 'none'; $s[1].Kind | Should Be 'twin'; $s[1].Text | Should Be '重复，和「GOFO-18，八组-111111」一样'
     }
+    It '两个组里有同样的单：写明另一份在哪个组' {
+        New-World; [void](Add-Order '八组/GOFO-18，八组-111111' $early @((Pic 1))); [void](Add-Order '混着的/GOFO-18，八组-222222' $early @((Pic 1)))
+        $s = Look; $s[1].Kind | Should Be 'twin'; $s[1].Text | Should Be '「八组」里也有一份'
+        Save-Tpf '12.26/1 八组 18.tpf' $saved @("C:\q\GOFO-18，八组-333333\$(Pic 1)")
+        $s = Look; $s[1].Kind | Should Be 'twin'; $s[1].Text | Should Be '「八组」里也有一份，别的文件夹排过：1 八组 18'
+    }
     foreach ($c in @(@('一起打包的：前一个排完以后，后一个还是不勾', $early, 'twin'), @('排完以后又重新打包的（图可能改过）：勾着，开始前问', $late, 'again'))) {
         It $c[0] {
             New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @((Pic 1), (Pic 2))); [void](Add-Order 'GOFO-18，八组-222222' $c[1] @((Pic 1), (Pic 2)))

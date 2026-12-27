@@ -273,7 +273,12 @@ function Get-LaidState($mark, [string]$sent, [bool]$complete, [DateTime]$now) {
         return @{ Kind = 'sent'; Text = "之前已发送（$sent）" }
     }
     # Packed twice. When the other one has been laid out, this one has nothing newer to offer, unless it was made after that.
-    if (($mark.Kind -eq 'none' -or ($mark.Kind -eq 'again' -and $mark.AgainNew -eq 0)) -and $mark.TwinCount -gt 0 -and $mark.TwinCount -eq $mark.Total) { return @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $mark.Twin)」一样" } }
+    if (($mark.Kind -eq 'none' -or ($mark.Kind -eq 'again' -and $mark.AgainNew -eq 0)) -and $mark.TwinCount -gt 0 -and $mark.TwinCount -eq $mark.Total) {
+        # In the folder of a day the other one can lie in another group, which may not be laid out now; then this one is.
+        $there = Split-Path -Parent $mark.Twin
+        if ($there -ne (Split-Path -Parent $mark.Folder)) { return @{ Kind = 'twin'; Text = "「$(Split-Path -Leaf $there)」里也有一份$(if ($mark.Kind -eq 'again') { "，别的文件夹排过：$tpf" })" } }
+        return @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $mark.Twin)」一样" }
+    }
     switch ($mark.Kind) {
         'part' { return @{ Kind = 'part'; Text = "只排过 $hits/$($mark.Total) 张：$tpf" } }
         'changed' { return @{ Kind = 'changed'; Text = "排过，但 $($mark.Changed) 张后来改过：$tpf" } }
@@ -296,14 +301,19 @@ function Get-LaidQuestions($folders) {
     $picked = @{}; foreach ($f in $folders) { $picked[$f.Path] = $true }
     foreach ($f in $folders) {
         if ($f.LaidKind -in 'done', 'sent', 'again') { $again += $f }
-        elseif ($f.LaidKind -eq 'twin') { if ($picked.ContainsKey($f.LaidTwin)) { $again += $f } }   # only one of the two is ticked: fine
+        elseif ($f.LaidKind -eq 'twin') { if ($picked.ContainsKey($f.LaidTwin) -or ($f.Group -and $f.LaidMark.Kind -eq 'again')) { $again += $f } }   # only one of the two is ticked: fine
         elseif ($f.LaidKind -in 'part', 'changed', 'maybe') { $unsure += $f }
     }
     return @{ Again = $again; Unsure = $unsure }
 }
+# The name of an order in a question; with several groups in the list also the group, when the name does not say it.
+function Get-OrderTitle($f) {
+    if ($f.Group -and -not (Get-OrderGroup $f.Name)) { return "$($f.Group.Label) $($f.Name)" }
+    return $f.Name
+}
 function Get-LaidLines($folders) {
     $folders = @($folders)
-    $t = @($folders | Select-Object -First 12 | ForEach-Object { "$($_.Name)`n    $($_.LaidText)" }) -join "`n"
+    $t = @($folders | Select-Object -First 12 | ForEach-Object { "$(Get-OrderTitle $_)`n    $($_.LaidText)" }) -join "`n"
     if ($folders.Count -gt 12) { $t += "`n…共 $($folders.Count) 个" }
     return $t
 }

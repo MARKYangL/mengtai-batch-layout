@@ -22,11 +22,14 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Laid.ps1')
 . (Join-Path $PSScriptRoot 'Sort.ps1')
 . (Join-Path $PSScriptRoot 'SortUi.ps1')
+. (Join-Path $PSScriptRoot 'Groups.ps1')
+. (Join-Path $PSScriptRoot 'GroupsUi.ps1')
 . (Join-Path $PSScriptRoot 'Plans.ps1')
 . (Join-Path $PSScriptRoot 'PlansUi.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
+$script:Groups = @()         # the groups of the list when the folder of a whole day is open, else empty
 $script:GroupDir = $null
 $script:Running = $false
 $script:Marking = $false   # the program itself is changing ticks
@@ -125,12 +128,13 @@ foreach ($n in @('psd', 'left', 'miss')) { $grid.Columns[$n].DefaultCellStyle.Al
 $grid.Columns['num'].DefaultCellStyle.Font = $boldFont
 $grid.Columns['result'].AutoSizeMode = 'Fill'
 [MtUi]::UseRoundChecks($grid, 0)
+[MtUi]::UseFoldMarks($grid, 1)
 
 # Empty state: one clear action in the middle of the list
 $lblEmpty = New-Object System.Windows.Forms.Panel
 $lblEmpty.BackColor = $paper; $lblEmpty.Location = '10,48'; $lblEmpty.Size = New-Object System.Drawing.Size(964, 342); $lblEmpty.Anchor = 'Top,Bottom,Left,Right'
 $btnEmptyPick = New-FlatButton '选择组文件夹' $true; $btnEmptyPick.Size = New-Object System.Drawing.Size(180, 40); $btnEmptyPick.Location = '392,130'; $btnEmptyPick.Anchor = 'None'
-$lblEmptyHint = New-Text '比如 桌面\百度网盘\12.23\八组' $smallFont $grey; $lblEmptyHint.AutoSize = $false; $lblEmptyHint.TextAlign = 'MiddleCenter'
+$lblEmptyHint = New-Text '比如 桌面\百度网盘\12.23\八组，选整个 12.23 也行' $smallFont $grey; $lblEmptyHint.AutoSize = $false; $lblEmptyHint.TextAlign = 'MiddleCenter'
 $lblEmptyHint.Size = New-Object System.Drawing.Size(400, 22); $lblEmptyHint.Location = '282,180'; $lblEmptyHint.Anchor = 'None'
 $lblEmpty.Controls.AddRange(@($btnEmptyPick, $lblEmptyHint))
 $cardList.Controls.AddRange(@($lblEmpty, $lblSummary, $lnkAll, $lnkNone, $lnkUnsent, $grid))
@@ -191,6 +195,11 @@ if ($form.Width -gt $wa.Width -or $form.Height -gt $wa.Height) {
 $x = $cardList.ClientSize.Width - [int](18 * $uiScale)
 foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l.Left = $x; $x -= [int](14 * $uiScale) }
 
+$script:StatusRoom = 0   # how much the bottom card has grown for a long text
+$lblStatus.UseMnemonic = $false
+$lblStatus.Add_TextChanged({ Set-StatusRoom })
+$form.Add_Resize({ Set-StatusRoom })
+
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
 $mini.FormBorderStyle = 'FixedToolWindow'; $mini.Text = '蒙泰批量排版'; $mini.TopMost = $true; $mini.ShowInTaskbar = $false
@@ -238,8 +247,8 @@ function Test-OpenDoc {
 }
 
 function Update-Summary {
-    $all = @($grid.Rows)
-    $lblEmpty.Visible = ($all.Count -eq 0)
+    $all = @(Get-OrderRows)
+    $lblEmpty.Visible = ($grid.Rows.Count -eq 0)
     $checked = @($all | Where-Object { $_.Cells['pick'].Value -eq $true })
     $psd = 0; foreach ($r in $checked) { $psd += $r.Tag.PsdCount }
     $issues = @($all | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' }).Count
@@ -249,6 +258,7 @@ function Update-Summary {
     $look = @($checked | Where-Object { $_.Tag.LaidKind -and $_.Tag.LaidKind -ne 'none' }).Count
     if ($laid -gt 0) { $text += "，排过的 $laid 个没勾" }
     if ($look -gt 0) { $text += "，$look 个要看一下" }
+    if ($script:Groups) { $g = Update-GroupRows $all; $text = $g.Text; $issues = $g.Issues }
     if ($all.Count -gt 0 -and -not $script:LaidShown -and $script:FolderState -ne 'found') { $text += '（正在对照排版文件…）' }
     $lblSummary.Text = $text
     $lblSummary.ForeColor = $(if ($issues -gt 0) { $errInk } else { $grey })
@@ -264,8 +274,10 @@ function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon = 'None'
 }
 function Show-Info([string]$text) { [void](Show-Ask $text) }
 
+# The rows of the orders, without the rows of the groups they are listed under.
+function Get-OrderRows { return @($grid.Rows | Where-Object { -not $_.Tag.IsGroup }) }
 function Get-CheckedRows {
-    return @($grid.Rows | Where-Object { $_.Cells['pick'].Value -eq $true })
+    return @(Get-OrderRows | Where-Object { $_.Cells['pick'].Value -eq $true })
 }
 
 # Day folder where the layout and print files go: 当天打印文件\<month>.<day>, e.g. 12.21 or 1.5. Which 当天打印文件
@@ -285,7 +297,7 @@ function Set-OpenDoc($doc) {
     $script:OpenDoc = $doc
     try {
         $file = Join-Path $script:DataDir 'open_doc.json'
-        if ($null -ne $doc) { Write-DataFile 'open_doc.json' (ConvertTo-Json $doc) }
+        if ($null -ne $doc) { Write-DataFile 'open_doc.json' (ConvertTo-Json $doc -Depth 4) }
         elseif (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     } catch { }
 }
@@ -295,7 +307,8 @@ function Read-OpenDoc {
         if (-not (Test-Path -LiteralPath $file)) { return }
         if (((Get-Date) - [System.IO.File]::GetLastWriteTime($file)).TotalHours -gt 12) { Set-OpenDoc $null; return }   # another day's document
         $d = ConvertFrom-Json ([System.IO.File]::ReadAllText($file))
-        $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }); Says = @($d.Says | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ }) }
+        $script:OpenDoc = @{ Group = [string]$d.Group; Title = [string]$d.Title; Numbers = @($d.Numbers | ForEach-Object { [int]$_ }); Says = @($d.Says | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+            Orders = @($d.Orders | Where-Object { $null -ne $_ } | ForEach-Object { [PSCustomObject]@{ Path = [string]$_.Path; Name = [string]$_.Name; Number = $_.Number } }) }
     } catch { }
 }
 # Numbers of this group that were sent into the document still open in Mengtai. They only get into the name when the
@@ -305,6 +318,11 @@ function Get-OpenDocNumbers {
     $title = ''; try { $title = Get-DtpDocName } catch { }
     if (-not $title -or $title -ne $script:OpenDoc.Title) { return @() }   # closed, or saved under a name by hand
     return @($script:OpenDoc.Numbers)
+}
+# The same as orders (Path, Name, Number): with several groups in the list a number alone does not say which order it is.
+function Get-OpenDocOrders {
+    if (@(Get-OpenDocNumbers).Count -eq 0) { return @() }
+    return @($script:OpenDoc.Orders | Where-Object { $_ })
 }
 # The groups of these numbers. A document remembered by an older version does not say them: looked up by number.
 function Get-OpenDocSays([int[]]$nums) {
@@ -319,25 +337,40 @@ function Save-OpenDoc($rows) {
     if ($nums.Count -eq 0) { return }
     $title = ''; try { $title = Get-DtpDocName } catch { }
     $group = $script:GroupDir; $old = @(); $says = @(Get-RowSays $rows)
+    $orders = @($rows | ForEach-Object { [PSCustomObject]@{ Path = $_.Tag.Path; Name = $_.Tag.Name; Number = $_.Tag.Number } })
     if ($script:OpenDoc) {
         $old = @($script:OpenDoc.Numbers); $says = @(@(Get-OpenDocSays $old) + $says | Select-Object -Unique)
+        $orders = @($script:OpenDoc.Orders | Where-Object { $_ }) + $orders
         if ($script:OpenDoc.Group -ne $group) { $group = '' }   # two groups in one document: no name of our own
     }
-    Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Says = $says; Title = $title }
+    Set-OpenDoc @{ Group = $group; Numbers = @($old + $nums); Says = $says; Title = $title; Orders = $orders }
 }
 
+function Get-DaySequence {
+    $day = Get-DayFolder
+    $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
+    return Get-NextSequence $names
+}
 # The name for a document that holds these folder numbers of these groups: 5 丙 18-20.
 function Get-NameFor([int[]]$nums, [string[]]$says = @()) {
     if (-not $nums -or $nums.Count -eq 0 -or -not $script:GroupDir) { return '' }
     $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
-    $day = Get-DayFolder
-    $names = @(); if (Test-Path -LiteralPath $day) { $names = @(Get-ChildItem -LiteralPath $day -File | ForEach-Object { $_.Name }) }
-    return Get-SuggestedName (Get-NextSequence $names) (Get-NameGroup $script:GroupDir $script:Folders (Get-Date) $says) (Get-RangeText $all $nums $script:Folders)
+    return Get-SuggestedName (Get-DaySequence) (Get-NameGroup $script:GroupDir $script:Folders (Get-Date) $says) (Get-RangeText $all $nums $script:Folders)
+}
+# The name for a document with the orders of these rows; $also: and what the open document already holds.
+function Get-RowsName($rows, [bool]$also = $false) {
+    $rows = @($rows)
+    if ($script:Groups) {
+        $picks = @($rows | ForEach-Object { $_.Tag }) + @(if ($also) { Get-OpenDocOrders })
+        if ($picks.Count -eq 0) { return '' }
+        return "$(Get-DaySequence) $(Get-GroupedName $script:GroupDir $script:Folders $picks (Get-Date))"
+    }
+    $in = @(if ($also) { Get-OpenDocNumbers })
+    return Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in) @(@(Get-RowSays $rows) + @(Get-OpenDocSays $in))
 }
 # The name always follows the ticks, nothing else.
 function Update-SuggestedName {
-    $rows = @(Get-CheckedRows)
-    $txtName.Text = Get-NameFor @($rows | ForEach-Object { $_.Tag.Number }) (Get-RowSays $rows)
+    $txtName.Text = Get-RowsName @(Get-CheckedRows)
     $script:LastSuggested = $txtName.Text
 }
 
@@ -365,30 +398,75 @@ function Add-SentLog([string]$path) {
     [System.IO.File]::AppendAllText($script:SentLogPath, ("{0}`t{1}`r`n" -f $path, (Get-Date -Format 'MM-dd HH:mm')), (New-Object System.Text.UTF8Encoding $false))
 }
 
-function Import-GroupFolder([string]$dir) {
+# Lists a folder: one group (or several mixed by hand), or the folder of a day with a folder per group in it, see
+# Groups.ps1. $keep: the same folder again, the groups ticked and unfolded there stay so.
+function Import-GroupFolder([string]$dir, [bool]$keep = $false) {
+    $form.UseWaitCursor = $true
+    try { $found = Find-OrderGroups $dir } finally { $form.UseWaitCursor = $false }
+    $leaf = Split-Path -Leaf $dir
+    if ($found.TooMany) { Show-Info "「$leaf」里面文件夹太多，看着不像放订单的地方。`n请选某一天的文件夹，或者里面的一个组。"; return }
+    if ($found.Days.Count) { Show-Info "「$leaf」里有好几天的文件夹：`n$(@($found.Days | Select-Object -First 10) -join "`n")`n`n请选其中一天的。"; return }
+    $before = $(if ($keep -and $script:GroupDir -eq $dir) { Get-GroupMemory } else { $null })
     $script:GroupDir = $dir
-    $lblDir.Text = (Split-Path -Leaf $dir) + '  ' + (Split-Path -Leaf (Split-Path -Parent $dir))
+    $lblDir.Text = $leaf + '  ' + (Split-Path -Leaf (Split-Path -Parent $dir))
     $txtDir.Text = $dir
-    $script:Folders = Get-GofoFolders $dir
+    $script:Groups = @($found.Groups)
+    $script:Folders = @(if ($script:Groups) { Get-GroupOrders $found } else { Get-GofoFolders $dir })
+    if ($before) { Restore-GroupMemory $before }
     $script:Marking = $true
     try {
         $grid.Rows.Clear()
         $sent = Get-SentLog
-        foreach ($f in $script:Folders) {
-            $state = Get-LaidState $null $sent[$f.Path] $false (Get-Date)
-            $i = $grid.Rows.Add((Test-LaidTick $f.Status $state.Kind), $(if ($null -ne $f.Number) { $f.Number } else { '' }), $f.Name, $f.PsdCount, $f.Leftover.Count, $f.MissingPsd.Count, $statusText[$f.Status], '')
-            $row = $grid.Rows[$i]
-            $row.Tag = $f
-            $row.Cells['name'].ToolTipText = $f.Name
-            if ($f.Status -eq 'nonumber') { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = $grey }
-            elseif ($f.Status -eq 'error' -or $f.Status -eq 'empty') { $row.Cells['state'].Style.ForeColor = $errInk; $row.Cells['miss'].Style.ForeColor = $errInk }
-            elseif ($f.Status -eq 'warn') { $row.Cells['state'].Style.ForeColor = $warnInk; $row.Cells['left'].Style.ForeColor = $warnInk }
-            Set-LaidMark $row $state ''
+        if ($script:Groups) {
+            foreach ($g in $script:Groups) {
+                Add-GroupRow $g
+                foreach ($f in $script:Folders) { if ($f.Group.Label -eq $g.Label) { Add-OrderRow $f $sent } }
+            }
+            foreach ($l in $found.Left) { Add-LeftRow $l }
+            Show-OpenGroups
+        } else {
+            foreach ($f in $script:Folders) { Add-OrderRow $f $sent }
         }
+        [void](Update-AutoTicks)
     } finally { $script:Marking = $false }
     Request-LaidScan   # the layout files are read in the background, see Laid.ps1
     Update-SuggestedName
     Update-Summary
+}
+function Add-OrderRow($f, $sent) {
+    $state = Get-LaidState $null $sent[$f.Path] $false (Get-Date)
+    $i = $grid.Rows.Add($false, $(if ($null -ne $f.Number) { $f.Number } else { '' }), $f.Name, $f.PsdCount, $f.Leftover.Count, $f.MissingPsd.Count, $statusText[$f.Status], '')
+    $row = $grid.Rows[$i]
+    $row.Tag = $f
+    $row.Cells['name'].ToolTipText = $f.Name
+    if ($f.Status -eq 'nonumber') { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = $grey }
+    elseif ($f.Status -eq 'error' -or $f.Status -eq 'empty') { $row.Cells['state'].Style.ForeColor = $errInk; $row.Cells['miss'].Style.ForeColor = $errInk }
+    elseif ($f.Status -eq 'warn') { $row.Cells['state'].Style.ForeColor = $warnInk; $row.Cells['left'].Style.ForeColor = $warnInk }
+    Set-LaidMark $row $state ''
+    if ($f.Status -eq 'nonumber' -and $f.PsdCount -eq 0) {
+        $n = Get-NestedOrders $f.Path   # never leave an order out without a word
+        if ($n) { $c = $row.Cells['result']; $c.Value = "里面还有 $n 个单，要排就单独选它"; $c.ToolTipText = $c.Value; $c.Style.ForeColor = $warnInk }
+    }
+}
+
+# Sets the ticks nobody has touched: what was laid out before stays without one. In the folder of a day only the orders of
+# ticked groups get one. Returns whether anything changed.
+function Update-AutoTicks {
+    $rows = @(Get-OrderRows); $changed = $false; $was = $script:Marking; $at = @{}
+    if ($script:Groups) { foreach ($r in $rows) { $at[$r.Tag.Path] = $r } }
+    $script:Marking = $true
+    try {
+        foreach ($row in $rows) {
+            $f = $row.Tag
+            if ($f.Touched -or $f.Status -eq 'nonumber') { continue }
+            if ($script:Groups) {
+                $twin = $(if ($f.LaidTwin) { $at[$f.LaidTwin] } else { $null })
+                $want = Test-GroupTick $f $twin.Tag ($twin -and $twin.Cells['pick'].Value -eq $true)
+            } else { $want = Test-LaidTick $f.Status $f.LaidKind }
+            if (($row.Cells['pick'].Value -eq $true) -ne $want) { $row.Cells['pick'].Value = $want; $changed = $true }
+        }
+    } finally { $script:Marking = $was }
+    return $changed
 }
 
 # Writes what is known about a folder in its row. The result of a run stays; it is newer.
@@ -404,22 +482,18 @@ function Set-LaidMark($row, $state, [string]$twin) {
 
 # The result of a look at the layout files. $tick: also sets the ticks nobody has touched.
 function Show-LaidMarks([bool]$tick) {
-    $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date; $changed = $false
+    $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date
     $marks = @{}; foreach ($m in $scan.Marks) { $marks[$m.Folder] = $m }
     $script:Marking = $true
     try {
-        foreach ($row in $grid.Rows) {
+        foreach ($row in Get-OrderRows) {
             $f = $row.Tag; $m = $marks[$f.Path]
             if ($null -eq $m) { continue }
             Set-LaidMark $row (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $m.Twin
             $f | Add-Member -NotePropertyName LaidMark -NotePropertyValue $m -Force
-            if ($tick -and -not $f.Touched -and $f.Status -ne 'nonumber') {
-                $want = Test-LaidTick $f.Status $f.LaidKind
-                if (($row.Cells['pick'].Value -eq $true) -ne $want) { $row.Cells['pick'].Value = $want; $changed = $true }
-            }
         }
     } finally { $script:Marking = $false }
-    if ($changed -and $txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }
+    if ($tick -and (Update-AutoTicks) -and $txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }
     $gap = Get-LaidGap $scan
     if ($tick -and $gap -and $gap -ne $script:LaidGapSeen) { $lblStatus.Text = "$gap。排过的单可能没标全。"; $lblStatus.ForeColor = $warnInk }
     Update-Summary
@@ -435,27 +509,25 @@ function Wait-ForLaid {
 function Set-RowResult($row, [string]$text) {
     $row.Cells['result'].Value = $text
     $row.Cells['result'].Style.ForeColor = $(if ($text.StartsWith('✗')) { $errInk } else { $ink })
-    try { $grid.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $row.Index - 5) } catch {}
+    $top = [Math]::Max(0, $row.Index - 5); while ($top -lt $row.Index -and -not $grid.Rows[$top].Visible) { $top++ }   # not one folded away
+    try { $grid.FirstDisplayedScrollingRowIndex = $top } catch {}
     [System.Windows.Forms.Application]::DoEvents()
 }
 
 function Export-Report($rows) {
     $records = foreach ($row in $rows) {
         $f = $row.Tag
-        [PSCustomObject]@{
-            '文件夹'       = $f.Name
-            'PSD数'        = $f.PsdCount
-            '蒙泰总图片数' = $f.MtImages
-            '蒙泰总份数'   = $f.MtCopies
-            '残留图片'     = ($f.Leftover -join ' ')
-            '缺PSD'        = ($f.MissingPsd -join ' ')
-            '结果'         = $row.Cells['result'].Value
-        }
+        $o = [ordered]@{}
+        if ($script:Groups) { $o['组'] = $f.Group.Label }
+        $o['文件夹'] = $f.Name; $o['PSD数'] = $f.PsdCount; $o['蒙泰总图片数'] = $f.MtImages; $o['蒙泰总份数'] = $f.MtCopies
+        $o['残留图片'] = $f.Leftover -join ' '; $o['缺PSD'] = $f.MissingPsd -join ' '; $o['结果'] = $row.Cells['result'].Value
+        [PSCustomObject]$o
     }
-    $nums = @($rows | ForEach-Object { $_.Tag.Number })
-    $skipped = @(Get-SkippedNumbers $script:Folders $nums)
-    if ($skipped.Count -gt 0) {
-        $records = @($records) + [PSCustomObject]@{ '文件夹' = '跳过的编号'; 'PSD数' = ''; '蒙泰总图片数' = ''; '蒙泰总份数' = ''; '残留图片' = ''; '缺PSD' = ''; '结果' = ($skipped -join ', ') }
+    $skipped = $(if ($script:Groups) { Get-GroupedSkips $script:Folders @($rows | ForEach-Object { $_.Tag }) } else { @(Get-SkippedNumbers $script:Folders @($rows | ForEach-Object { $_.Tag.Number })) -join ', ' })
+    if ($skipped) {
+        $o = [ordered]@{}; foreach ($n in @($records)[0].PSObject.Properties.Name) { $o[$n] = '' }
+        $o['文件夹'] = '跳过的编号'; $o['结果'] = $skipped
+        $records = @($records) + [PSCustomObject]$o
     }
     $name = $txtName.Text; if (-not $name) { $name = 'report' }
     $dir = Get-ReportFolder
@@ -468,7 +540,7 @@ function Export-Report($rows) {
 # The program takes ticks off; the name is dealt with by the caller.
 function Clear-Ticks($rows) {
     $script:Marking = $true
-    try { foreach ($r in $rows) { $r.Cells['pick'].Value = $false; $r.Tag.Touched = $true } } finally { $script:Marking = $false }
+    try { foreach ($r in $rows) { $r.Cells['pick'].Value = $false; $r.Tag.Touched = $true; if ($script:Groups) { $r.Tag.Wanted = $false } } } finally { $script:Marking = $false }
 }
 
 function Start-Batch {
@@ -479,7 +551,7 @@ function Start-Batch {
     $typedNote = $(if ($typed) { "`n`n文档名是自己填的【$($txtName.Text)】，不会跟着改。" } else { '' })
     $bad = @($rows | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' })
     if ($bad.Count -gt 0) {
-        $names = ($bad | ForEach-Object { $_.Tag.Name }) -join "`n"
+        $names = ($bad | ForEach-Object { Get-OrderTitle $_.Tag }) -join "`n"
         $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。$typedNote" 'YesNo'
         if ($ans -ne 'Yes') { return }
         Clear-Ticks $bad
@@ -523,9 +595,10 @@ function Start-Batch {
         $in = @(Get-OpenDocNumbers); $inText = ''
         if ($in.Count) {
             $all = @($script:Folders | Where-Object { $null -ne $_.Number } | ForEach-Object { $_.Number })
-            $inText = "`n`n这个文档里已经有之前发送的 $(Get-RangeText $all $in $script:Folders)，还没存过。"
+            $had = $(if ($script:Groups) { Get-GroupedName $script:GroupDir $script:Folders @(Get-OpenDocOrders) (Get-Date) } else { Get-RangeText $all $in $script:Folders })
+            $inText = "`n`n这个文档里已经有之前发送的 $had，还没存过。"
             if ($typed) { $inText += "文档名是自己填的【$($txtName.Text)】，不会跟着改。" }
-            else { $docName = Get-NameFor @(@($rows | ForEach-Object { $_.Tag.Number }) + $in) @(@(Get-RowSays $rows) + @(Get-OpenDocSays $in)); $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
+            else { $docName = Get-RowsName $rows $true; $inText += "继续排的话它们会存进同一个文件，所以名字会写成【$docName】。" }
         }
         $ans = Show-Ask "蒙泰里现在开着文档【$doc】，这次排的会加到它里面。$inText`n`n点【是】继续往里面排；要排新文档，点【否】，先在蒙泰里点右上角小叉关掉它再开始。" 'YesNo' 'Question'
         if ($ans -ne 'Yes') { return }
@@ -551,6 +624,7 @@ function Start-Batch {
     $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
     $btnStop.Enabled = $true
     $lblStatus.Text = '运行中…不要动鼠标键盘。按 Esc 停止。'
+    if ($script:Groups) { Open-GroupsOf $rows }
     $form.WindowState = 'Minimized'
     Show-Mini
     Start-Sleep -Milliseconds 500   # until the window has moved out of the picture
@@ -562,7 +636,7 @@ function Start-Batch {
     try {
         foreach ($row in $rows) {
             $idx++
-            Set-Progress ($idx - 1) $rows.Count ("第 $idx / $($rows.Count) 个：$($row.Tag.Name)")
+            Set-Progress ($idx - 1) $rows.Count ("第 $idx / $($rows.Count) 个：$(Get-OrderTitle $row.Tag)")
             $step = 0
             while ($true) {
                 $failed = Invoke-FolderSteps $row $step
@@ -579,7 +653,7 @@ function Start-Batch {
                 $q = Get-StepQuestion $failed $row.Tag
                 # Enter alone never confirms anything and never sends a second time.
                 $default = $(if ($q.Confirmed) { 'Button2' } elseif ($q.Buttons -eq 'YesNoCancel') { 'Button3' } else { 'Button1' })
-                $ans = Show-Ask "停在【$($row.Tag.Name)】的【$($script:LastStepName)】：`n$($script:LastError)`n`n$($q.Text)" $q.Buttons 'Warning' $default
+                $ans = Show-Ask "停在【$(Get-OrderTitle $row.Tag)】的【$($script:LastStepName)】：`n$($script:LastError)`n`n$($q.Text)" $q.Buttons 'Warning' $default
                 Write-RunLog "选了 $ans"
                 if (-not $q.ContainsKey($ans)) { throw 'stop' }
                 $step = $q[$ans]
@@ -595,7 +669,7 @@ function Start-Batch {
         $script:Running = $false
         $mini.Hide()
         $form.WindowState = 'Normal'; $form.Activate()
-        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
+        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false; Set-GridLocks
         $btnStop.Enabled = $false
     }
     # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
@@ -605,8 +679,9 @@ function Start-Batch {
     }
     $script:Marking = $false
     $sentRows = @($rows | Where-Object { $_.Tag.SentNow })
+    if ($script:Groups) { foreach ($r in $sentRows) { $r.Tag.Wanted = $false } }   # done; nothing new in that group gets a tick by itself
     Save-OpenDoc $sentRows
-    $saveMsg = ''
+    $saveMsg = ''; $allSaved = $false
     $wantAny = $chkTpf.Checked -or $chkPrn.Checked
     if ($wantAny -and -not $runError -and $done -eq $rows.Count) {
         try {
@@ -626,10 +701,11 @@ function Start-Batch {
             }
             # Close the document only when it was saved and Mengtai is not busy writing a print file.
             if ($chkTpf.Checked -and -not $chkPrn.Checked) { Close-DtpDocument }
+            $allSaved = $chkTpf.Checked
         } catch { $saveMsg += "`n自动存文件出错：$($_.Exception.Message)`n剩下的请在蒙泰里手动完成。" }
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
-        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$($in = @(Get-OpenDocNumbers); Get-NameFor $in @(Get-OpenDocSays $in))】。" }
+        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$(Get-RowsName @() $true)】。" }
         elseif ($sentRows.Count -gt 0) { $saveMsg += "`n已经发送的 $($sentRows.Count) 个在蒙泰的文档里，还没存。接着排：清空排版列表，别关文档，再点【开始排版】，问到文档时选【是】。" }
     }
     $path = $null; $reportError = $null
@@ -639,7 +715,9 @@ function Start-Batch {
     if ($script:SentLogError) { $msg += "`n排过的记录没存上：$($script:SentLogError)" }
     if ($path) { $msg += "`n核对表：$path" }
     if ($reportError) { $msg += "`n核对表没存成：$reportError" }
-    $lblStatus.Text = $msg; $lblStatus.ForeColor = $(if ($runError -or $done -lt $rows.Count) { $errInk } else { $ink })
+    # The message box says it all; when all went well the window only keeps what was saved and where.
+    $lblStatus.Text = $(if ($allSaved -and $path -and -not $script:SentLogError) { "完成 $done / $($rows.Count) 个文件夹。`n已存 $(Split-Path -Leaf $out.Tpf)，在 $day" } else { $msg })
+    $lblStatus.ForeColor = $(if ($runError -or $done -lt $rows.Count) { $errInk } else { $ink })
     Request-LaidScan
     Update-SuggestedName
     Update-Summary
@@ -652,9 +730,9 @@ function Show-Checked {
 }
 
 function Get-ReopenState {
-    $rows = @($grid.Rows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = $(if ($_.Cells['result'].Value -ne $_.Tag.LaidText) { [string]$_.Cells['result'].Value } else { '' }) } })
+    $rows = @(Get-OrderRows | ForEach-Object { @{ Path = [string]$_.Tag.Path; Pick = ($_.Cells['pick'].Value -eq $true); Result = $(if ($_.Cells['result'].Value -ne $_.Tag.LaidText) { [string]$_.Cells['result'].Value } else { '' }) } })
     return @{
-        Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows
+        Folder = [string]$script:GroupDir; Name = [string]$txtName.Text; Rows = $rows; Open = @($script:Groups | Where-Object { $_.Open } | ForEach-Object { [string]$_.Path })
         Tpf = $chkTpf.Checked; Prn = $chkPrn.Checked; Method = $cmbMethod.SelectedIndex; Minimized = ($form.WindowState -eq 'Minimized')
         Maximized = ($form.WindowState -eq 'Maximized'); Behind = ($null -eq [System.Windows.Forms.Form]::ActiveForm)
         Place = $(if ($form.WindowState -eq 'Normal') { $b = $form.Bounds; @($b.X, $b.Y, $b.Width, $b.Height) } else { $b = $form.RestoreBounds; @($b.X, $b.Y, $b.Width, $b.Height) })
@@ -685,12 +763,19 @@ function Restore-Reopen {
     if ($s.Folder -and (Test-Path -LiteralPath $s.Folder)) {
         Import-GroupFolder $s.Folder
         $old = @{}; foreach ($r in @($s.Rows)) { $old[$r.Path] = $r }
-        foreach ($row in $grid.Rows) {
-            $r = $old[$row.Tag.Path]
-            if ($null -eq $r -or $row.Tag.Status -eq 'nonumber') { continue }
-            $row.Cells['pick'].Value = [bool]$r.Pick; $row.Tag.Touched = $true
-            if ($r.Result) { Set-RowResult $row $r.Result }
-        }
+        $script:Marking = $true
+        try {
+            foreach ($row in Get-OrderRows) {
+                $r = $old[$row.Tag.Path]
+                if ($null -eq $r -or $row.Tag.Status -eq 'nonumber') { continue }
+                $row.Cells['pick'].Value = [bool]$r.Pick; $row.Tag.Touched = $true
+                if ($script:Groups) { $row.Tag.Wanted = [bool]$r.Pick }
+                if ($r.Result) { Set-RowResult $row $r.Result }
+            }
+            foreach ($g in $script:Groups) { $g.Open = @($s.Open) -contains $g.Path }
+            Show-OpenGroups
+        } finally { $script:Marking = $false }
+        Update-SuggestedName
         Update-Summary
         $txtName.Text = $s.Name
     }
@@ -816,17 +901,25 @@ $form.Add_FormClosed({ $timer.Stop() })
 # ---------- events ----------
 $btnPick.Add_Click({
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = '选择组文件夹（例如 八组）'
+    $dlg.Description = '选择组文件夹（例如 八组），或者里面放着几个组的总文件夹（例如 12.23）'
     if ($script:GroupDir) { $dlg.SelectedPath = $script:GroupDir }
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
 $btnSort.Add_Click({ Start-SortWindow })
-$btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir } })
+$btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir $true } })
 $btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })
 function Select-Rows([scriptblock]$want) {
     if ($script:Running) { return }
-    foreach ($r in $grid.Rows) { if ($r.Tag.Status -ne 'nonumber') { $r.Cells['pick'].Value = [bool](& $want $r) } }
+    $script:Marking = $true   # the name is made once, not for every tick
+    try {
+        foreach ($r in Get-OrderRows) {
+            if ($r.Tag.Status -eq 'nonumber') { continue }
+            $on = [bool](& $want $r)
+            if ($script:Groups) { $r.Tag.Wanted = $on }
+            if (($r.Cells['pick'].Value -eq $true) -ne $on) { $r.Cells['pick'].Value = $on; $r.Tag.Touched = $true }
+        }
+    } finally { $script:Marking = $false }
     Update-SuggestedName; Update-Summary
 }
 $lnkAll.Add_LinkClicked({ Select-Rows { param($r) $true } })
@@ -845,11 +938,14 @@ $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.C
 $grid.Add_CellValueChanged({
     if ($_.ColumnIndex -ne 0 -or $_.RowIndex -lt 0 -or $script:Running -or $script:Marking) { return }
     $f = $grid.Rows[$_.RowIndex].Tag
-    if ($f) { $f.Touched = $true }   # from now on the program leaves this tick alone
+    if ($f.IsGroup) { return }
+    if ($f) { $f.Touched = $true; if ($script:Groups) { $f.Wanted = ($grid.Rows[$_.RowIndex].Cells['pick'].Value -eq $true) } }   # from now on the program leaves this tick alone
     Update-SuggestedName; Update-Summary
 })
+$grid.Add_CellClick({ if ($_.RowIndex -ge 0) { Invoke-GroupClick $grid.Rows[$_.RowIndex] ($_.ColumnIndex -eq 0) } })
+$grid.Add_KeyDown({ if (Invoke-GroupKey $_.KeyCode) { $_.Handled = $true; $_.SuppressKeyPress = $true } })
 $grid.Add_CellDoubleClick({
-    if ($_.RowIndex -lt 0) { return }
+    if ($_.RowIndex -lt 0 -or $grid.Rows[$_.RowIndex].Tag.IsGroup) { return }
     $f = $grid.Rows[$_.RowIndex].Tag
     $text = "残留图片（有同名 PSD，可以删）：`n" + ($(if ($f.Leftover.Count) { $f.Leftover -join "`n" } else { '无' })) +
             "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' })) +

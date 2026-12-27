@@ -181,5 +181,6 @@ function Update-MovedRows($moved) {
         $old = $f.Path; $f.Path = $to[$old]
         $f.PsdFiles = [string[]]@($f.PsdFiles | ForEach-Object { $f.Path + $_.Substring($old.Length) })
     }
+    if ($script:Groups) { Update-MovedGroups; return }   # an order may now belong under another group
     if (-not $script:LaidShown) { Request-LaidScan }   # a look that is under way still has the old places
 }

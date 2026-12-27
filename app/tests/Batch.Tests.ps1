@@ -4,10 +4,12 @@
 . (Join-Path $PSScriptRoot '..\src\DtpNames.ps1')
 . (Join-Path $PSScriptRoot '..\src\Steps.ps1')
 . (Join-Path $PSScriptRoot '..\src\Laid.ps1')
+. (Join-Path $PSScriptRoot '..\src\Sort.ps1')
+. (Join-Path $PSScriptRoot '..\src\Groups.ps1')
 
 # Only the functions of Main.ps1, without opening its window.
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\Main.ps1'), [ref]$null, [ref]$null)
-foreach ($n in 'Get-CheckedRows', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc', 'Test-OpenDoc', 'Get-NameFor', 'Get-OpenDocSays', 'Get-RowSays', 'Clear-Ticks') {
+foreach ($n in 'Get-OrderRows', 'Get-CheckedRows', 'Get-RowsName', 'Get-DaySequence', 'Get-OpenDocOrders', 'Start-Batch', 'Export-Report', 'Get-ReportFolder', 'Get-OpenDocNumbers', 'Save-OpenDoc', 'Set-OpenDoc', 'Read-OpenDoc', 'Test-OpenDoc', 'Get-NameFor', 'Get-OpenDocSays', 'Get-RowSays', 'Clear-Ticks') {
     $fn = $ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -20,7 +22,8 @@ function Show-Ask([string]$text, [string]$buttons = 'OK', [string]$icon, [string
 }
 function Show-Info($text) { [void](Show-Ask $text) }
 function Set-RowResult($row, $text) { $row.Cells['result'].Value = $text }
-function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { $script:txtName.Text = Get-NameFor @(Get-CheckedRows | ForEach-Object { $_.Tag.Number }) (Get-RowSays @(Get-CheckedRows)); $script:LastSuggested = $script:txtName.Text }; function Update-Summary { }
+function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName { $script:txtName.Text = Get-RowsName @(Get-CheckedRows); $script:LastSuggested = $script:txtName.Text }; function Update-Summary { }
+function Set-GridLocks { }; function Open-GroupsOf { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { if (Test-Fails 'log') { throw '磁盘满了' }; $script:Did += "记录$(Split-Path -Leaf $p)" }
 function Get-DtpDocName { return $script:Doc }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
 function Confirm-PrintFolder { return $true }
@@ -61,6 +64,7 @@ function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2
     $script:form = New-Object PSObject -Property @{ WindowState = '' }; $script:form | Add-Member ScriptMethod Activate { }
     $script:mini = New-Object PSObject; $script:mini | Add-Member ScriptMethod Hide { }
     $script:LastSuggested = $null
+    $script:Groups = @()
     . $before
     Start-Batch
     return ($script:Did -join ' ')
@@ -231,5 +235,59 @@ Describe '文档名' {
         $script:SavedAs | Should Be '1 九组-十组 1、2、3'
         [void](Start-TestBatch @{} @('Yes') 3 @{} '' { . $mixed; $script:Doc = 'untitled.tpf'; $script:OpenDoc = @{ Group = $script:GroupDir; Title = 'untitled.tpf'; Numbers = @(2) }; $script:grid.Rows[1].Cells['pick'].Value = $false; Update-SuggestedName })
         $script:SavedAs | Should Be '1 九组-十组 1、2、3'   # remembered by the version before this one
+    }
+}
+
+# The folder of a day with its groups in the list. 红组 and 九组 have the same numbers.
+Describe '总文件夹：几个组一起排' {
+    # Orders of the list as group -> numbers; $pick: 红组1 and so on.
+    function Set-Day([System.Collections.Specialized.OrderedDictionary]$groups, [string[]]$pick) {
+        $script:GroupDir = 'C:\x\12.26'
+        $script:Groups = @(foreach ($g in $groups.Keys) { [PSCustomObject]@{ IsGroup = $true; Path = "C:\x\12.26\$g"; Label = $g; Open = $false } })
+        $script:Folders = @(foreach ($g in $script:Groups) { foreach ($n in $groups[$g.Label]) {
+            [PSCustomObject]@{ Name = "CBS-$n，$($g.Label)多件-10000$n"; Path = "$($g.Path)\CBS-$n，$($g.Label)多件-10000$n"; Number = $n; PsdCount = 100; PsdFiles = @(); Status = 'ok'; Leftover = @(); MissingPsd = @()
+                LaidKind = 'none'; LaidText = ''; LaidTwin = ''; LaidMark = $null; Touched = $false; Group = $g; Wanted = $true } } })
+        $rows = @(foreach ($g in $script:Groups) { @{ Tag = $g; Cells = @{ pick = @{ Value = $true }; result = @{ Value = '' } } }
+            foreach ($f in $script:Folders) { if ($f.Group.Label -eq $g.Label) { @{ Tag = $f; Cells = @{ pick = @{ Value = ($pick -contains "$($g.Label)$($f.Number)") }; result = @{ Value = '' } } } } } })
+        $script:grid = @{ Rows = $rows; ReadOnly = $false }
+        Update-SuggestedName
+    }
+    $day = [ordered]@{ '九组' = @(1, 2, 3); '红组' = @(1, 2, 3) }
+    function Ticked { return (@(Get-CheckedRows | ForEach-Object { "$($_.Tag.Group.Label)$($_.Tag.Number)" }) -join ',') }
+    It '两个组各勾几个：一个接一个排，存成一个文件，名字两个组都写' {
+        Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('九组1', '九组2', '红组1') } | Should Be '放 发送 记录CBS-1，九组多件-100001 清空 放 发送 记录CBS-2，九组多件-100002 清空 放 发送 记录CBS-1，红组多件-100001 清空 存tpf 出prn'
+        $script:SavedAs | Should Be '1 九组-红组 1-2'
+        Ticked | Should Be ''
+        @($script:Folders | Where-Object { $_.Wanted }).Count | Should Be 3   # what was not laid out stays as it was
+    }
+    It '组那一行自己不算一个单' { [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('红组3') }); $script:SavedAs | Should Be '1 红组 3' }
+    It '红组 1 排完停住，九组 1 还没排：接着排的名字两个组都写，不会把红组 1 认成九组 1' {
+        [void](Start-TestBatch @{ send = @($false, $true) } @('Cancel') 1 @{} '' { Set-Day $day @('红组1', '红组3'); $script:Doc = 'untitled.tpf'; $script:Answers = @('Yes', 'Cancel') })
+        ($script:OpenDoc.Orders | ForEach-Object { $_.Path }) -join '|' | Should Be 'C:\x\12.26\红组\CBS-1，红组多件-100001'
+        Ticked | Should Be '红组3'
+        $open = $script:OpenDoc
+        [void](Start-TestBatch @{} @('Yes') 1 @{} '' { Set-Day $day @('九组2'); $script:Doc = 'untitled.tpf'; $script:OpenDoc = $open })
+        ($script:Asked[0] -like '*之前发送的 红组 1，*名字会写成【1 九组-红组 1、2】*') | Should Be $true
+        $script:SavedAs | Should Be '1 九组-红组 1、2'
+    }
+    It '关掉工具再打开：还记得是哪个组的' {
+        function Write-DataFile([string]$name, [string]$text) { [IO.File]::WriteAllText((Join-Path $script:DataDir $name), $text) }
+        $script:DataDir = Join-Path $TestDrive 'data2'; New-Item -ItemType Directory -Path $script:DataDir -Force | Out-Null
+        $script:OpenDoc = $null; $script:Doc = 'untitled.tpf'; Set-Day $day @('红组2'); Save-OpenDoc @(Get-CheckedRows)
+        $script:OpenDoc = $null; Read-OpenDoc
+        Get-RowsName @() $true | Should Be '1 红组 2'
+        $script:DataDir = ''
+    }
+    It '核对表：写明是哪个组，跳过的编号按组写' {
+        [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('九组1', '九组3', '红组1', '红组2') })
+        $dir = Join-Path (Join-Path (Join-Path $TestDrive '当天打印文件') '核对表') '12.26'
+        $t = @(Import-Csv -LiteralPath (Get-ChildItem -LiteralPath $dir -Filter '*九组-红组 1-2、3*' -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName -Encoding UTF8)
+        ($t | ForEach-Object { $_.'组' }) -join ',' | Should Be '九组,九组,红组,红组,'
+        $t[-1].'结果' | Should Be '九组 2'
+    }
+    It '和别的组重复、别的文件夹里又排过：开始前要问' {
+        $dup = { Set-Day $day @('红组1'); $f = $script:Folders[3]; $f.LaidKind = 'twin'; $f.LaidTwin = $script:Folders[0].Path; $f.LaidText = '「九组」里也有一份，别的文件夹排过：1 八组 1'; $f.LaidMark = @{ Kind = 'again' } }
+        Start-TestBatch @{} @('Cancel') 1 @{} '' $dup | Should Be ''
+        ($script:Asked[0] -like '*之前排过*别的文件夹排过：1 八组 1*') | Should Be $true
     }
 }

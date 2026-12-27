@@ -71,15 +71,20 @@ function Get-RangeText([int[]]$all, [int[]]$selected, $folders = @()) {
         $groups[$n][(Get-OrderGroup $f.Name)] = $true
     }
     $sel = @{}; foreach ($n in $selected) { $sel[$n] = $true }
-    $order = @(@($all) + @($selected) | Sort-Object -Unique)
-    $names = @($order | ForEach-Object { if ($groups.ContainsKey($_)) { $groups[$_].Keys } else { '' } } | Select-Object -Unique)
+    return Get-RangeOf @(foreach ($n in @(@($all) + @($selected) | Sort-Object -Unique)) {
+        foreach ($g in $(if ($groups.ContainsKey($n)) { @($groups[$n].Keys) } else { '' })) { @{ Number = $n; Group = $g; On = $sel.ContainsKey($n) } }
+    })
+}
+# The same for a list of orders: Number, Group, On (ticked). Two groups can have the same number, only one of them ticked.
+function Get-RangeOf($orders) {
     $runs = New-Object System.Collections.Generic.List[object]
-    foreach ($g in $names) {
-        $mine = @($order | Where-Object { if ($groups.ContainsKey($_)) { $groups[$_].ContainsKey($g) } else { $g -eq '' } })
-        $tens = $g -match '^([一二三四五六七八九十]+组|\d+组|)$' -and @($mine | Where-Object { $sel.ContainsKey($_) } | ForEach-Object { $_ % 10 } | Select-Object -Unique).Count -eq 1
+    foreach ($g in @($orders | ForEach-Object { $_.Group } | Select-Object -Unique)) {
+        $on = @{}; foreach ($o in $orders) { if ($o.Group -eq $g) { $on[$o.Number] = $o.On -or $on[$o.Number] } }
+        $mine = @($on.Keys | Sort-Object)
+        $tens = $g -match '^([一二三四五六七八九十]+组|\d+组|)$' -and @($mine | Where-Object { $on[$_] } | ForEach-Object { $_ % 10 } | Select-Object -Unique).Count -eq 1
         $run = $null
         foreach ($n in $mine) {
-            if (-not $sel.ContainsKey($n)) { $run = $null; continue }
+            if (-not $on[$n]) { $run = $null; continue }
             if ($run -and ($n - $run.To -eq 1 -or ($tens -and $n - $run.To -eq 10))) { $run.To = $n }
             else { $run = @{ From = $n; To = $n }; $runs.Add($run) }
         }

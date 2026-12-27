@@ -46,8 +46,13 @@ public static class MtUi {
             bool locked = g.Rows[e.RowIndex].ReadOnly;
             var box = new RectangleF(e.CellBounds.X + (e.CellBounds.Width - 18) / 2f, e.CellBounds.Y + (e.CellBounds.Height - 18) / 2f, 18, 18);
             var gr = e.Graphics; gr.SmoothingMode = SmoothingMode.AntiAlias;
+            var mark = g.Rows[e.RowIndex].Cells[column].Tag as string;   // "part": some of the group; "none": nothing to tick
+            if (mark == "none") { e.Handled = true; return; }
             using (var path = Round(box, 5)) {
-                if (on) {
+                if (mark == "part") {
+                    using (var b = new SolidBrush(Blue)) gr.FillPath(b, path);
+                    using (var pen = new Pen(Color.White, 2f)) { pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; gr.DrawLine(pen, box.X + 5f, box.Y + 9f, box.X + 13f, box.Y + 9f); }
+                } else if (on) {
                     using (var b = new SolidBrush(locked ? Secondary : Blue)) gr.FillPath(b, path);
                     using (var pen = new Pen(Color.White, 2f)) {
                         pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
@@ -57,6 +62,24 @@ public static class MtUi {
                     using (var b = new SolidBrush(locked ? Bg : Color.White)) gr.FillPath(b, path);
                     using (var pen = new Pen(Color.FromArgb(199, 199, 204), 1.2f)) gr.DrawPath(pen, path);
                 }
+            }
+            e.Handled = true;
+        };
+    }
+
+    // A small arrow in cells tagged "open" (down) or "closed" (right): the orders of a group, shown or folded away.
+    public static void UseFoldMarks(DataGridView g, int column) {
+        g.CellPainting += (s, e) => {
+            if (e.ColumnIndex != column || e.RowIndex < 0) return;
+            var t = g.Rows[e.RowIndex].Cells[column].Tag as string;
+            if (t != "open" && t != "closed") return;
+            e.PaintBackground(e.CellBounds, true);
+            var gr = e.Graphics; gr.SmoothingMode = SmoothingMode.AntiAlias;
+            float k = Math.Max(1f, e.CellBounds.Height / 36f), x = e.CellBounds.X + 14 * k, y = e.CellBounds.Y + e.CellBounds.Height / 2f, a = 4.5f * k;
+            using (var pen = new Pen(Secondary, 1.8f * k)) {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                gr.DrawLines(pen, t == "open" ? new PointF[] { new PointF(x - a, y - a / 2), new PointF(x, y + a / 2), new PointF(x + a, y - a / 2) }
+                                              : new PointF[] { new PointF(x - a / 2, y - a), new PointF(x + a / 2, y), new PointF(x - a / 2, y + a) });
             }
             e.Handled = true;
         };
