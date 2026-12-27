@@ -81,10 +81,9 @@ if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Dra
 
 # Header
 $lblDir = New-Text '蒙泰批量排版' $titleFont $ink; $lblDir.Location = '26,18'; $lblDir.AutoSize = $false; $lblDir.AutoEllipsis = $true
-$lblDir.Size = New-Object System.Drawing.Size(470, 40); $lblDir.TextAlign = 'MiddleLeft'; $lblDir.Anchor = 'Top,Left,Right'
+$lblDir.Size = New-Object System.Drawing.Size(570, 40); $lblDir.TextAlign = 'MiddleLeft'; $lblDir.Anchor = 'Top,Left,Right'
 $txtDir = New-Text '' $smallFont $grey; $txtDir.AutoSize = $false; $txtDir.Location = '28,60'
 $txtDir.Size = New-Object System.Drawing.Size(560, 24); $txtDir.AutoEllipsis = $true; $txtDir.Anchor = 'Top,Left,Right'
-$btnPlans = New-FlatButton '查漏单' $false; $btnPlans.Width = 92; $btnPlans.Location = '510,26'; $btnPlans.Anchor = 'Top,Right'
 $btnSort = New-FlatButton '整理分组' $false; $btnSort.Width = 92; $btnSort.Location = '610,26'; $btnSort.Anchor = 'Top,Right'
 $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPick.Location = '710,26'; $btnPick.Anchor = 'Top,Right'
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
@@ -165,7 +164,7 @@ $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stoppin
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
 $cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnPlans, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lnkNew, $lblVer, $cardList, $cardRun))
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
@@ -549,7 +548,7 @@ function Start-Batch {
 
     if ($docName) { $txtName.Text = $docName; $script:LastSuggested = $docName }
     $script:Running = $true
-    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnPlans.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
+    $btnStart.Enabled = $false; $btnPick.Enabled = $false; $btnSort.Enabled = $false; $btnRefresh.Enabled = $false; $grid.ReadOnly = $true
     $btnStop.Enabled = $true
     $lblStatus.Text = '运行中…不要动鼠标键盘。按 Esc 停止。'
     $form.WindowState = 'Minimized'
@@ -596,7 +595,7 @@ function Start-Batch {
         $script:Running = $false
         $mini.Hide()
         $form.WindowState = 'Normal'; $form.Activate()
-        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnPlans.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
+        $btnStart.Enabled = $true; $btnPick.Enabled = $true; $btnSort.Enabled = $true; $btnRefresh.Enabled = $true; $grid.ReadOnly = $false
         $btnStop.Enabled = $false
     }
     # Sent, but stopped at clearing the list: it is in the document, so it must not be laid out again.
@@ -759,6 +758,9 @@ function Show-FolderChoice($items, [string]$gone) {
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $uiFont
+$menuPlans = $menu.Items.Add('查漏单…')
+$menuPlans.Add_Click({ Start-PlanWindow })
+[void]$menu.Items.Add('-')
 $menuTitle = $menu.Items.Add('什么时候检查更新'); $menuTitle.Enabled = $false
 foreach ($m in $script:UpdateModes) {
     $item = $menu.Items.Add($m[1]); $item.Tag = $m[0]
@@ -805,7 +807,6 @@ $btnPick.Add_Click({
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
 $btnSort.Add_Click({ Start-SortWindow })
-$btnPlans.Add_Click({ Start-PlanWindow })
 $btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir } })
 $btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })

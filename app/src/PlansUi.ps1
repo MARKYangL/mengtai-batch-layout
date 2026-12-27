@@ -31,7 +31,7 @@ function Start-PlanWindow {
     if ($script:Busy) { return }
     $got = Read-PlanLists
     if ($got.Lists.Count -eq 0) {
-        $t = "这台电脑上还没有计划清单。`n`n清单是浏览器插件存的（要 2.23.0 以上）：`n1. 在浏览器里打开公司后台的「生产计划」，搜好日期。`n2. 点一下插件，等它统计完。`n3. 回来再点「查漏单」。`n`n插件和这个工具要在同一台电脑上。"
+        $t = "这台电脑上还没有计划清单。`n`n清单是浏览器插件存的（要 2.23.0 以上）：`n1. 在浏览器里打开公司后台的「生产计划」，搜好日期。`n2. 点一下插件，等它统计完。`n3. 回来在「设置」里再点「查漏单」。`n`n插件和这个工具要在同一台电脑上。"
         if ($got.Bad.Count) { $t += "`n`n有清单文件读不出来：$($got.Bad -join '、')" }
         Show-Info $t
         return
