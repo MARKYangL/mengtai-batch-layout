@@ -192,6 +192,10 @@ if ($form.Width -gt $wa.Width -or $form.Height -gt $wa.Height) {
     $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
     $form.Size = New-Object System.Drawing.Size ([Math]::Min($form.Width, $wa.Width)), ([Math]::Min($form.Height, $wa.Height))
 }
+# With large letters on a small screen hardly anything was left for the column that says what was laid out before.
+$w = 0; foreach ($c in $grid.Columns) { if ($c.Name -ne 'result') { $w += $c.Width } }
+$w += [int](150 * $uiScale) + [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - $grid.Width
+if ($w -gt 0) { $grid.Columns['name'].Width = [Math]::Max([int](140 * $uiScale), $grid.Columns['name'].Width - $w) }
 # These three size themselves to their letters, so with larger letters they ran into each other.
 $x = $cardList.ClientSize.Width - [int](18 * $uiScale)
 foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l.Left = $x; $x -= [int](14 * $uiScale) }
@@ -491,7 +495,7 @@ function Show-LaidMarks([bool]$tick) {
         foreach ($row in Get-OrderRows) {
             $f = $row.Tag; $m = $marks[$f.Path]
             if ($null -eq $m) { continue }
-            Set-LaidMark $row (Join-OtherState (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $others[$f.Path] $now) $m.Twin
+            Set-LaidMark $row (Join-OtherState (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $others[$f.Path] $now $(if ($m.Twin) { $others[$m.Twin] })) $m.Twin
             $f | Add-Member -NotePropertyName LaidMark -NotePropertyValue $m -Force
         }
     } finally { $script:Marking = $false }

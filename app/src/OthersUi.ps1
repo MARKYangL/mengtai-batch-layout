@@ -20,11 +20,17 @@ function Show-OtherWindow {
     Show-OtherMachines
 }
 
-# Makes a dialog fit the screen and the display scaling, like the others of Main.ps1.
+# Fitted to the screen first, then made larger with the display scaling (see Main.ps1). What is anchored to the bottom
+# stays inside the window that way.
 function Set-DialogScale($d) {
-    if ($uiScale -ge 1.4) { try { $d.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale)) } catch { } }
-    $a = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-    if ($d.Width -gt $a.Width -or $d.Height -gt $a.Height) { $d.MinimumSize = New-Object System.Drawing.Size(0, 0); $d.Size = New-Object System.Drawing.Size ([Math]::Min($d.Width, $a.Width)), ([Math]::Min($d.Height, $a.Height)) }
+    $a = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea; $by = $(if ($uiScale -ge 1.4) { $uiScale } else { 1 })
+    $d.Size = New-Object System.Drawing.Size ([int][Math]::Min($d.Width, $a.Width / $by)), ([int][Math]::Min($d.Height, $a.Height / $by))
+    if ($by -gt 1) { try { $d.Scale((New-Object System.Drawing.SizeF $by, $by)) } catch { } }
+    if ($d.Width -gt $a.Width -or $d.Height -gt $a.Height) { $d.Size = New-Object System.Drawing.Size ([Math]::Min($d.Width, $a.Width)), ([Math]::Min($d.Height, $a.Height)) }
+    $d.Add_Shown({
+        $a = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
+        $d.Location = New-Object System.Drawing.Point ([Math]::Max($a.Left, [Math]::Min($d.Left, $a.Right - $d.Width))), ([Math]::Max($a.Top, [Math]::Min($d.Top, $a.Bottom - $d.Height)))
+    })
 }
 function New-OtherDialog([string]$title, [int]$w, [int]$h) {
     $d = New-Object System.Windows.Forms.Form
@@ -82,6 +88,7 @@ function Show-OtherSetup {
         $no.Add_Click({ $d.Close() })
         $d.AcceptButton = $null
         foreach ($b in $f1.Box, $f2.Box) { $b.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $_.SuppressKeyPress = $true; $go.PerformClick() } }) }
+        foreach ($b in $go, $no) { $b.Anchor = 'Bottom,Right' }
         $d.Controls.AddRange(@($head, $how, $l1, $f1, $l2, $f2, $say, $no, $go))
         Set-DialogScale $d
         $d.Add_Activated({ & $paste })
@@ -128,6 +135,9 @@ function Show-OtherMachines {
         $change.Add_Click({ $s.Next = 'change'; $d.Close() })
         $off.Add_Click({ $s.Next = 'off'; $d.Close() })
         $close.Add_Click({ $d.Close() })
+        # On a small screen the list gets shorter (it scrolls), text and buttons stay.
+        $card.Anchor = 'Top,Bottom,Left,Right'; $list.Anchor = 'Top,Bottom,Left,Right'; $note.Anchor = 'Bottom,Left,Right'
+        foreach ($b in $off, $change) { $b.Anchor = 'Bottom,Left' }; foreach ($b in $again, $close) { $b.Anchor = 'Bottom,Right' }
         $d.Controls.AddRange(@($head, $card, $note, $off, $change, $again, $close))
         Set-DialogScale $d
         $d.Add_Shown({ & $paint; $tick.Start(); [void]$close.Focus() })
@@ -136,6 +146,6 @@ function Show-OtherMachines {
     } finally { $d.Dispose() }
     if ($s.Next -eq 'change') { if (Show-OtherSetup) { Show-OtherMachines } }
     elseif ($s.Next -eq 'off' -and (Show-Ask "断开以后，就看不到别的机器排过哪些单了。`n要再看得重新填链接和密码。断开吗？" 'YesNo' 'None' 'Button2') -eq 'Yes') { Clear-Share }
-    if ($script:LaidShown -and $script:LaidScan) { Show-LaidMarks $false }
+    Update-OtherMarks
     Show-OtherLine
 }

@@ -12,6 +12,7 @@ function Pic([int]$n) { return '1_L_D26122800{0:00000000}_AB01_正面_店.psd' -
 function Ord([int]$no, [int]$pack) { return "GOFO-$no，九组多件-2件-$pack【某某仓库】" }
 function Wait-ForLaid { Start-Sleep -Milliseconds 20 }
 function Show-LaidMarks { $script:Painted++ }
+function Update-AutoTicks { $script:Ticked++; return $false }
 
 function New-Hub([string[]]$leave = @()) {
     if ($script:Hub) { $script:Hub.Close() }
@@ -50,12 +51,15 @@ Describe '一张张对' {
     It '读到了' { $script:OtherState | Should Be 'ok'; [MtShare]::Bad | Should Be 0 }
     It '每张图都在：排过，写明机器、时间、文件' {
         $o = See (Ord 29 111111) @((Pic 1), (Pic 2)); $o.Kind | Should Be 'full'; $o.Newer | Should Be $false; $o.Exact | Should Be $true
-        Get-OtherText $o $saved | Should Be "「1号机」 $($saved.ToString('H:mm')) 排过：6 九组 29-39"
+        Get-OtherText $o $saved | Should Be "1号机排过（$($saved.ToString('H:mm'))）：6 九组 29-39"
     }
-    It '这边的图后来又存过：说出来' { $o = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $o.Kind | Should Be 'full'; $o.Newer | Should Be $true }
-    It '两台电脑各下各的，包名末尾不一样：靠图名里的单号照样认得' { (See (Ord 29 999999) @((Pic 1), (Pic 2))).Kind | Should Be 'full' }
+    It '这边的图后来又存过：说出来' { $o = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $o.Kind | Should Be 'full'; $o.Newer | Should Be $true; (Get-OtherText $o $saved) -like '1号机排过*，这边的图比它新：*' | Should Be $true }
+    It '两台电脑各下各的，包名末尾不一样：靠图名里的单号照样认得，写明不是同一个包' { $o = See (Ord 29 999999) @((Pic 1), (Pic 2)); $o.Kind | Should Be 'full'; $o.OtherPack | Should Be $true; (Get-OtherText $o $saved) -like '*那边是另一次打的包*' | Should Be $true; (See (Ord 29 111111) @((Pic 1), (Pic 2))).OtherPack | Should Be $false }
     It '少一张：只排过一部分' { $o = See (Ord 39 111112) @((Pic 3), (Pic 4)); $o.Kind | Should Be 'part'; $o.Hits | Should Be 1; (Get-OtherText $o $saved) -like '*只排过 1/2 张*' | Should Be $true }
     It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张' | Should Be $true }
+    It '两张在平常的文件里、一张只在「故障」里：不写成 3/3' {
+        $o = See (Ord 29 111111) @((Pic 1), (Pic 2), (Pic 5)); $o.Kind | Should Be 'part'; (Get-OtherText $o $saved) -like '1号机只排过 2/3 张*，还有 1 张只在补图、重打这类文件里：*' | Should Be $true
+    }
     It '网页上手动去掉勾的文件（取消了的）：不算排过' { $o = See (Ord 59 111114) @((Pic 6)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true }
     It '图名没有单号：同一个包才算' {
         (See (Ord 69 111115) @('1.psd', '2.psd')).Kind | Should Be 'full'
@@ -63,7 +67,7 @@ Describe '一张张对' {
     }
     It '计划名每天一样、单不一样：不会误标' { (See (Ord 29 333333) @((Pic 101), (Pic 102))).Kind | Should Be 'none' }
     It '网页旧版存的记录：要同一个包、张数够' {
-        $o = See (Ord 79 111116) @((Pic 7), (Pic 8)); $o.Kind | Should Be 'full'; $o.Exact | Should Be $false; (Get-OtherText $o $saved) -like '「2号机」*（按张数对的）*' | Should Be $true
+        $o = See (Ord 79 111116) @((Pic 7), (Pic 8)); $o.Kind | Should Be 'full'; $o.Exact | Should Be $false; (Get-OtherText $o $saved) -like '2号机排过*，按张数对的：*' | Should Be $true
         (See (Ord 89 111117) @((Pic 9), (Pic 10))).Kind | Should Be 'part'; (See (Ord 79 444444) @((Pic 7), (Pic 8))).Kind | Should Be 'none'
     }
     It '这台电脑自己存的 .tpf 不算别的机器' {
@@ -80,9 +84,16 @@ Describe '一张张对' {
 
 Describe '合到这台的标记里' {
     New-Hub; [void](Look); $none = @{ Kind = 'none'; Text = '' }
-    $full = See (Ord 29 111111) @((Pic 1), (Pic 2)); $newer = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $part = See (Ord 39 111112) @((Pic 3), (Pic 4))
-    foreach ($c in @(@('none', $full, 'other'), @('none', $newer, 'othernew'), @('none', $part, 'part'), @('part', $full, 'other'), @('changed', $full, 'other'), @('changed', $newer, 'changed'), @('again', $part, 'again'), @('done', $full, 'done'), @('sent', $full, 'sent'), @('twin', $part, 'twin'))) {
+    $full = See (Ord 29 111111) @((Pic 1), (Pic 2)); $newer = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $part = See (Ord 39 111112) @((Pic 3), (Pic 4)); $pack = See (Ord 29 999999) @((Pic 1), (Pic 2))
+    foreach ($c in @(@('none', $full, 'other'), @('none', $newer, 'othernew'), @('none', $pack, 'othernew'), @('none', $part, 'part'), @('part', $full, 'other'), @('changed', $full, 'other'), @('changed', $newer, 'changed'), @('again', $part, 'again'), @('done', $full, 'done'), @('sent', $full, 'sent'), @('twin', $part, 'twin'))) {
         It "这台 $($c[0])，别的机器 $($c[1].Kind)$(if ($c[1].Newer) { '（这边更新）' })：$($c[2])" { (Join-OtherState @{ Kind = $c[0]; Text = 'x' } $c[1] $saved).Kind | Should Be $c[2] }
+    }
+    # Two folders of the same order in the list, the first one stands for both as long as nobody has laid it out.
+    foreach ($c in @(@('前一份那边排过，后一份是另一次打的包', $pack, $full, 'othernew'), @('后一份的图比那边新', $newer, $full, 'othernew'), @('那边排的就是后一份', $full, $pack, 'twin'), @('旧记录只认得前一份', $null, $full, 'othernew'), @('那边都没排全', $part, $part, 'twin'), @('那边都没有', $null, $null, 'twin'))) {
+        It "重复的两份，$($c[0])：$($c[3])" {
+            $s = Join-OtherState @{ Kind = 'twin'; Text = '重复，和「x」一样' } $c[1] $saved $c[2]; $s.Kind | Should Be $c[3]
+            if ($c[3] -eq 'othernew') { $s.Text -like '1号机排过*；重复，和「x」一样，都勾上会排两遍' | Should Be $true; Test-LaidTick 'ok' $s.Kind | Should Be $true }
+        }
     }
     It '没连、没对上：原样' { (Join-OtherState $none $null $saved).Text | Should Be ''; (Join-OtherState @{ Kind = 'part'; Text = 'y' } (See 'a' @('b.psd')) $saved).Text | Should Be 'y' }
     It '别的机器排过的，不自己去掉勾' { foreach ($k in 'other', 'othernew') { Test-LaidTick 'ok' $k | Should Be $true } }
@@ -123,6 +134,10 @@ Describe '读的时候' {
     It 'GitHub 很慢：开始排版最多等几秒' {
         New-Hub; $script:Hub.Delay = 3000; $script:OtherWait = 600
         try { $w = [Diagnostics.Stopwatch]::StartNew(); Wait-OtherLook; $w.ElapsedMilliseconds -lt 2500 | Should Be $true; Get-OtherGap (Get-Date) | Should Be '别的机器的记录还没读完' } finally { $script:OtherWait = 4000; [void]$script:OtherLook.Done.Wait(60000) }
+    }
+    It '开始前才读到的：这一批的勾不动，排完马上补' {
+        New-Hub; $script:Ticked = 0; $script:Painted = 0; $script:LaidShown = $true; $script:LaidScan = @{ Done = @{ IsCompleted = $false } }
+        Wait-OtherLook; $script:Ticked | Should Be 0; Invoke-OtherTick; $script:Ticked | Should Be 1; Invoke-OtherTick; $script:Ticked | Should Be 1; $script:LaidScan = $null
     }
     It '没连过的电脑：不读、不等、不提醒' { New-Hub; $script:Share = $null; Wait-OtherLook; Invoke-OtherTick; $script:Hub.Log.Count | Should Be 0; Get-OtherGap (Get-Date) | Should Be ''; (Get-OtherLine (Get-Date)).Color | Should Be 'blue' }
     It '换了组：上一组的记录不留着' { New-Hub; [void](Look); Reset-Others; (See (Ord 29 111111) @((Pic 1), (Pic 2))).Kind | Should Be 'none' }

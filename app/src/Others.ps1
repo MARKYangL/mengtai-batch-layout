@@ -13,7 +13,7 @@ $script:ShareLost = $false         # there is a connection file, but it cannot b
 $script:OtherDays = 7              # records older than this are not read
 $script:OtherEvery = 60            # seconds between two looks while the tool is open
 $script:OtherWait = 4000           # ms a batch waits for the newest records at most
-$script:OtherLook = $null; $script:OtherState = ''; $script:OtherOk = $null; $script:OtherTried = [DateTime]::MinValue; $script:OtherShown = 0
+$script:OtherLook = $null; $script:OtherState = ''; $script:OtherOk = $null; $script:OtherTried = [DateTime]::MinValue; $script:OtherShown = 0; $script:OtherFresh = $false
 
 if (-not ('MtShare' -as [type])) {
 Add-Type -TypeDefinition @'
@@ -32,9 +32,10 @@ using System.Threading.Tasks;
 public class MtOther {
     public string Folder; public int Total;
     public string Kind = "none";                 // none, full (every picture), part
-    public int Hits;                             // part: how many pictures
+    public int Hits, Good;                       // part: how many pictures; Good: of these in ordinary files, not only again
     public bool Exact = true;                    // compared picture by picture; false: only name and count
     public bool Newer;                           // a picture here was written after that .tpf was saved
+    public bool OtherPack;                       // the same order pieces, but out of another pack: this one may be corrected
     public bool Odd;                             // only in files for 补图, 故障 and the like, or in one that does not count
     public string[] Machines = new string[0], Files = new string[0];   // best first
     public DateTime Time;                        // when the best file was saved
@@ -343,24 +344,25 @@ public class MtShare {
                 bool order = HasOrderNumber(p);
                 foreach (var h in hits) {
                     // 1.psd is in many folders: without an order number in its name it only counts from the same pack.
-                    if (!order && !(pack && string.Equals(h.Folder, leaf, StringComparison.OrdinalIgnoreCase))) continue;
-                    if (best == null || best.File.Odd && !h.File.Odd || best.File.Odd == h.File.Odd && h.File.Time > best.File.Time) best = h;
+                    if (!order && !(pack && Same(h.Folder, leaf))) continue;
+                    if (best == null || Worth(h, leaf) > Worth(best, leaf) || Worth(h, leaf) == Worth(best, leaf) && h.File.Time > best.File.Time) best = h;
                 }
                 if (best == null) continue;
                 if (best.File.Odd) odd++; else good++;
                 if (best.File.Time < oldest) oldest = best.File.Time;
+                if (!Same(best.Folder, leaf)) m.OtherPack = true;
                 int c; count.TryGetValue(best.File, out c); count[best.File] = c + 1;
             }
             List<Batch> old; Batch by = null;
             if (good < m.Total && pack && byFolder.TryGetValue(leaf, out old)) {
                 foreach (var b in old) if (by == null || Rank(b, m.Total) > Rank(by, m.Total) || Rank(b, m.Total) == Rank(by, m.Total) && b.File.Time > by.File.Time) by = b;
                 if (Rank(by, m.Total) == 2 || by.Count > good + odd && !(by.File.Odd && good > 0)) {
-                    m.Exact = false; count.Clear(); count[by.File] = by.Count; oldest = by.File.Time;
+                    m.Exact = false; m.OtherPack = false; count.Clear(); count[by.File] = by.Count; oldest = by.File.Time;
                     if (by.File.Odd) { good = 0; odd = Math.Min(by.Count, m.Total); } else { good = Math.Min(by.Count, m.Total); odd = 0; }
                 }
             }
             if (good + odd == 0) continue;
-            m.Kind = good == m.Total ? "full" : "part"; m.Hits = good + odd; m.Odd = good == 0;
+            m.Kind = good == m.Total ? "full" : "part"; m.Hits = good + odd; m.Good = good; m.Odd = good == 0;
             var files = new List<TpfRec>(count.Keys);
             files.Sort((a, b) => a.Odd != b.Odd ? a.Odd.CompareTo(b.Odd) : count[a] != count[b] ? count[b].CompareTo(count[a]) : b.Time.CompareTo(a.Time));
             var names = new List<string>(); var who = new List<string>();
@@ -369,6 +371,9 @@ public class MtShare {
         }
         return marks;
     }
+    static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+    // An ordinary file before one for 补图 and the like, then this very pack before another one.
+    static int Worth(Batch b, string leaf) { return (b.File.Odd ? 0 : 2) + (Same(b.Folder, leaf) ? 1 : 0); }
     // 2 the whole pack, 1 a part of it, 0 only again (补图, 故障...)
     static int Rank(Batch b, int total) { return b.File.Odd ? 0 : b.Count >= total ? 2 : 1; }
 
@@ -486,13 +491,20 @@ function Receive-OtherLook {
     $script:OtherLook = $null
     return ([MtShare]::Version -ne $script:OtherShown)
 }
+# New records: the marks in the list, and the ticks nobody has touched (a copy may need one now, see Join-OtherState).
+function Update-OtherMarks {
+    if (-not $script:LaidShown -or $null -eq $script:LaidScan) { return }
+    Show-LaidMarks $false
+    if (Update-AutoTicks) { if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }; Update-Summary }
+}
 # Every second from the window, not during a batch.
 function Invoke-OtherTick {
+    if ($script:OtherFresh) { $script:OtherFresh = $false; Update-OtherMarks }
     if ($null -eq $script:Share) { return }
     if ($script:OtherLook) {
         if (-not $script:OtherLook.Done.IsCompleted) { return }
         $new = Receive-OtherLook
-        if ($new -and $script:LaidShown -and $script:LaidScan) { Show-LaidMarks $false }
+        if ($new) { Update-OtherMarks }
         Show-OtherLine
         return
     }
@@ -506,7 +518,7 @@ function Wait-OtherLook {
     Start-OtherLook
     $end = (Get-Date).AddMilliseconds($script:OtherWait)
     while (-not $script:OtherLook.Done.IsCompleted -and (Get-Date) -lt $end) { Wait-ForLaid }
-    [void](Receive-OtherLook)
+    if (Receive-OtherLook) { $script:OtherFresh = $true }   # ticks stay as they are now, and follow after the batch
     Show-OtherLine
 }
 function Show-OtherLine { }   # OthersUi.ps1 writes the line in the window
@@ -529,19 +541,28 @@ function Get-MomentText([DateTime]$t, [DateTime]$now) {
     return $(if ($t.Date -eq $now.Date) { $t.ToString('H:mm') } else { "$($t.Month).$($t.Day) $($t.ToString('H:mm'))" })
 }
 function Get-OtherText($o, [DateTime]$now) {
-    $who = @($o.Machines | Select-Object -First 3 | ForEach-Object { "「$_」" }) -join ''; $at = Get-MomentText $o.Time $now; $tpf = Get-TpfText $o.Files
-    if ($o.Odd) { return "$who $at 的「$tpf」里有 $($o.Hits)/$($o.Total) 张" }
-    if ($o.Kind -eq 'part') { return "$who $at 只排过 $($o.Hits)/$($o.Total) 张：$tpf" }
-    return "$who $at 排过$(if (-not $o.Exact) { '（按张数对的）' })$(if ($o.Newer) { '，这边的图比它新' })：$tpf"
+    # Machine and「排过」first: with large letters on a small screen the column shows only the beginning.
+    $who = @($o.Machines | Select-Object -First 3) -join '、'; $at = Get-MomentText $o.Time $now; if ($at) { $at = "（$at）" }; $tpf = Get-TpfText $o.Files
+    if ($o.Odd) { return "${who}只在「$tpf」里有 $($o.Hits)/$($o.Total) 张$at" }
+    if ($o.Kind -eq 'part') { return "${who}只排过 $($o.Good)/$($o.Total) 张$at$(if ($o.Hits -gt $o.Good) { "，还有 $($o.Hits - $o.Good) 张只在补图、重打这类文件里" })：$tpf" }
+    return "${who}排过$at$(if (-not $o.Exact) { '，按张数对的' })$(if ($o.Newer) { '，这边的图比它新' } elseif ($o.OtherPack) { '，那边是另一次打的包' })：$tpf"
 }
 
-# Both together. $state: from Get-LaidState (this PC). Kinds added here: other = every picture is laid out on another
-# machine; othernew = the same, but a picture here was written later (downloaded again, maybe corrected). Both stay ticked.
-function Join-OtherState($state, $o, [DateTime]$now) {
-    if ($null -eq $o -or $o.Kind -eq 'none' -or $state.Kind -in 'done', 'sent', 'twin') { return $state }
+# Both together. $state: from Get-LaidState (this PC). Kinds added here: other = every picture of this very pack is laid
+# out on another machine; othernew = the same order pieces, but from another pack, or a picture here was written later: it
+# may be corrected. Both stay ticked. Only「只选没排过的」leaves other out, never othernew.
+# $twin: what the other machines have of the folder this one is a copy of. When that one is laid out there, it no longer
+# stands for this one: this one is ticked and asked about, unless it is the very pack that was laid out.
+function Join-OtherState($state, $o, [DateTime]$now, $twin = $null) {
+    if ($state.Kind -eq 'twin') {
+        $full = $(if ($o -and $o.Kind -eq 'full') { $o } elseif ($twin -and $twin.Kind -eq 'full') { $twin } else { $null })
+        if ($null -eq $full -or ($full -eq $o -and -not $o.Newer -and -not $o.OtherPack)) { return $state }
+        return @{ Kind = 'othernew'; Text = "$(Get-OtherText $full $now)；$($state.Text)，都勾上会排两遍" }
+    }
+    if ($null -eq $o -or $o.Kind -eq 'none' -or $state.Kind -in 'done', 'sent') { return $state }
     $text = Get-OtherText $o $now; if ($state.Text) { $text += "；这台$($state.Text)" }
     $kind = $state.Kind
-    if ($o.Kind -eq 'full') { if (-not ($o.Newer -and $kind -eq 'changed')) { $kind = $(if ($o.Newer) { 'othernew' } else { 'other' }) } }
+    if ($o.Kind -eq 'full') { if (-not ($o.Newer -and $kind -eq 'changed')) { $kind = $(if ($o.Newer -or $o.OtherPack) { 'othernew' } else { 'other' }) } }
     elseif ($kind -eq 'none') { $kind = 'part' }
     return @{ Kind = $kind; Text = $text }
 }
