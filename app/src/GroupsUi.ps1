@@ -2,14 +2,14 @@
 # away until the row is pressed. Looks from Main.ps1, the work is in Groups.ps1.
 
 $script:GroupNote = ''       # what was last said about a group in the status line
-$groupPaper = [System.Drawing.Color]::FromArgb(242, 244, 248)
+$groupPaper = [MtUi]::GroupRow
 
 function Add-GroupRow($g) {
     $i = $grid.Rows.Add($false, '', $g.Label, '', '', '', '', '')
     $row = $grid.Rows[$i]; $row.Tag = $g
     $row.Cells['pick'].ReadOnly = $true   # ticked by Invoke-GroupClick, not by the box itself
     $row.DefaultCellStyle.BackColor = $groupPaper
-    foreach ($c in 'name', 'psd', 'left', 'miss') { $row.Cells[$c].Style.Font = $boldFont }
+    $row.Cells['name'].Style.Font = $boldFont; foreach ($c in 'psd', 'left', 'miss') { $row.Cells[$c].Style.Font = $countFont }
 }
 # Something beside the groups that is not listed.
 function Add-LeftRow($l) {

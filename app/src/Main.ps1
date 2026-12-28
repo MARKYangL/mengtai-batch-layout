@@ -15,6 +15,7 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Steps.ps1')
 . (Join-Path $PSScriptRoot 'DtpNames.ps1')
 . (Join-Path $PSScriptRoot 'Dtp.ps1')
+. (Join-Path $PSScriptRoot 'Looks.ps1')
 . (Join-Path $PSScriptRoot 'UiKit.ps1')
 . (Join-Path $PSScriptRoot 'Update.ps1')
 . (Join-Path $PSScriptRoot 'Tools.ps1')
@@ -49,6 +50,7 @@ $uiFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.75)
 $boldFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.75, [System.Drawing.FontStyle]::Bold)
 $titleFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 17, [System.Drawing.FontStyle]::Bold)
 $smallFont = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+Set-LookNames   # 外观, see Looks.ps1; the window is made in the original look and changed at the end when another one is chosen
 
 function New-FlatButton([string]$text, [bool]$primary) {
     $b = New-Object MtButton
@@ -93,6 +95,10 @@ $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPi
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
 $btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
 $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
+# With another look this strip draws the name, the place and the version itself, in front of its picture.
+$strip = New-Object MtStrip; $strip.Visible = $false; $strip.Location = '0,0'; $strip.Size = New-Object System.Drawing.Size(1024, 92); $strip.Anchor = 'Top,Left,Right'
+$strip.Font = $titleFont; $strip.Small = $smallFont; $strip.Version = $version; $strip.Text = $lblDir.Text; $strip.TextRight = 596
+$lblDir.Add_TextChanged({ $strip.Text = $lblDir.Text; $strip.Invalidate() }); $txtDir.Add_TextChanged({ $strip.Place = $txtDir.Text; $strip.Invalidate() })
 
 # List card
 $cardList = New-Object MtCard
@@ -166,12 +172,16 @@ $lblStatus.Text = '开始前：关掉蒙泰里的旧文档，清空排版列表�
 
 $btnStop = New-FlatButton '停止' $false; $btnStop.Visible = $false   # stopping is done from the small run window
 $btnStart = New-FlatButton '开始排版' $true; $btnStart.Width = 160; $btnStart.Height = 40; $btnStart.Location = '806,104'; $btnStart.Anchor = 'Bottom,Right'
-$cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart))
+$readout = New-Object MtReadout; $readout.Visible = $false; $readout.Font = $uiFont; $readout.Small = $smallFont
+$readout.Location = '762,12'; $readout.Size = New-Object System.Drawing.Size(204, 84); $readout.Anchor = 'Top,Right'
+$cardRun.Controls.AddRange(@($lblName, $nameField, $btnCopy, $lblMethod, $cmbMethod, $chkTpf, $chkPrn, $progress, $lblStatus, $btnStop, $btnStart, $readout))
 
-$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lblVer, $cardList, $cardRun))
+$form.Controls.AddRange(@($lblDir, $txtDir, $btnSort, $btnPick, $btnRefresh, $btnSettings, $lblVer, $cardList, $cardRun, $strip))
+$strip.Width = $form.ClientSize.Width
 
 # Letters grow with the display scaling, the boxes around them do not by themselves.
 $uiScale = Get-SystemScale
+$script:LookScale = $(if ($uiScale -ge 1.4) { $uiScale } else { 1 })
 if ($uiScale -gt 1) { foreach ($n in @('left', 'miss')) { $grid.Columns[$n].Width = [int]($grid.Columns[$n].Width * $uiScale) } }
 if ($uiScale -ge 1.4) {
     try {
@@ -198,7 +208,7 @@ foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l
 $script:StatusRoom = 0   # how much the bottom card has grown for a long text
 $lblStatus.UseMnemonic = $false
 $lblStatus.Add_TextChanged({ Set-StatusRoom })
-$form.Add_Resize({ Set-StatusRoom })
+$form.Add_Resize({ Set-StatusRoom; $strip.TextRight = $btnSort.Left - 14; Show-Readout })
 
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
@@ -215,6 +225,7 @@ $mini.Controls.AddRange(@($miniText, $miniBar, $miniHint, $miniStop))
 if ($uiScale -ge 1.4) { try { $mini.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale)) } catch { } }
 
 [void]$mini.Handle   # made now, together with the main window
+Set-WindowLook $form; Set-WindowLook $mini
 
 # Puts the small window in a corner of the layout window's screen, away from the parts the program looks at and
 # clicks. Without such a corner (very small screen) it stays hidden; Esc still stops the run.
@@ -251,6 +262,7 @@ function Update-Summary {
     $lblEmpty.Visible = ($grid.Rows.Count -eq 0)
     $checked = @($all | Where-Object { $_.Cells['pick'].Value -eq $true })
     $psd = 0; foreach ($r in $checked) { $psd += $r.Tag.PsdCount }
+    $readout.Value = $psd
     $issues = @($all | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' }).Count
     $text = "$($all.Count) 个文件夹，勾了 $($checked.Count) 个，共 $psd 个 PSD"
     if ($issues -gt 0) { $text += "，$issues 个缺 PSD" }
@@ -865,6 +877,7 @@ function Show-FolderChoice($items, [string]$gone) {
         $new.Add_Click({ $answer.Path = $desk; $d.Close() })
         $d.Controls.AddRange(@($head, $note, $list, $other, $new, $use))
         if ($uiScale -ge 1.4) { try { $d.Scale((New-Object System.Drawing.SizeF $uiScale, $uiScale)) } catch { } }
+        Set-WindowLook $d
         [void]$d.ShowDialog($form)
         return $answer.Path
     } finally { $d.Dispose(); if ($script:PixelMode) { [void][MtWin]::EnterRealPixels() } }
@@ -874,6 +887,8 @@ $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $uiFont
 $menuPlans = $menu.Items.Add('查漏单…')
 $menuPlans.Add_Click({ Start-PlanWindow })
+[void]$menu.Items.Add('-')
+$menuLook = New-LookMenu; [void]$menu.Items.Add($menuLook)
 [void]$menu.Items.Add('-')
 $menuTitle = $menu.Items.Add('更新是全自动的，不用管'); $menuTitle.Enabled = $false
 $menuCheck = $menu.Items.Add('马上检查更新')
@@ -898,6 +913,7 @@ function Show-Menu {
     $p = $script:PrintFolder
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
     $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
+    Update-LookMenu
     $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
     $s = Get-PluginState; $menuPlugin.Text = Get-PluginMenuText $s; $menuPlugin.Enabled = ($s.State -ne 'loaded')
     $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
@@ -944,7 +960,8 @@ $btnStart.Add_Click({
     if ($script:Busy) { return }
     $script:PixelMode = [MtWin]::EnterRealPixels()
     $script:Busy = $true   # no update until everything is saved
-    try { Start-Batch } finally { $script:Busy = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
+    [MtLook]::Hold = $true   # nothing moves while the program works
+    try { Start-Batch } finally { $script:Busy = $false; [MtLook]::Hold = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
 })
 $btnStop.Add_Click({ $script:StopRequested = $true })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.CommitEdit('CurrentCellChange') } })
@@ -971,6 +988,9 @@ $grid.Add_CellDoubleClick({
     Show-Info $text
 })
 
+# A look that cannot be drawn must never keep the tool from opening.
+Read-Look
+if ($script:LookChoice -ne 'classic') { try { Set-Look $script:LookChoice } catch { $script:LookChoice = 'classic'; try { Set-Look 'classic' } catch { } } }
 try { Save-InstallDir $script:InstallDir } catch { }
 try { Repair-Shortcuts $script:InstallDir (Get-ShortcutFolders) } catch { }
 [void]$form.ShowDialog()

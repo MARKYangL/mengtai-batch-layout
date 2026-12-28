@@ -138,6 +138,7 @@ function Show-SortWindow($plan) {
             $list.ClearSelection()
             $d.Location = New-Object System.Drawing.Point ([Math]::Max($area.Left, [Math]::Min($d.Left, $area.Right - $d.Width))), ([Math]::Max($area.Top, [Math]::Min($d.Top, $area.Bottom - $d.Height)))
         })
+        Set-WindowLook $d
         [void]$d.ShowDialog($form)
     } finally { $d.Dispose() }
 }
