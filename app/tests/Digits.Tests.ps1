@@ -70,6 +70,20 @@ Describe 'Read-TitleDigits' {
         } }
         ($bad -join '; ') | Should Be ''
     }
+    It '不同字体、大小，盖掉一条：少了笔画的数字不如旁边那个完整的清楚，就不算' {
+        $fonts = @('Tahoma', 'Arial' | Where-Object { try { [void](New-Object System.Drawing.FontFamily $_); $true } catch { $false } }) + $script:TestFonts[0]
+        $bad = @()
+        foreach ($font in $fonts) { foreach ($s in 1, 1.25, 1.5) { foreach ($n in 8, 44, 88) { foreach ($wide in 2, 4) { foreach ($cover in 0, 5, 9) {
+            $bmp = New-TitlePicture "蒙泰自动排版系统 (总图片数:$n 总份数:$n)" $font $s @('White', 'Black') 'AntiAliasGridFit'
+            $all = [MtDigits]::Numbers([MtDigits]::Ink((Get-BitmapBytes $bmp), $bmp.Width, $bmp.Height), $bmp.Width, $bmp.Height, 0.5)
+            if ($all.Count -eq 0) { $bmp.Dispose(); continue }
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.FillRectangle([System.Drawing.Brushes]::White, $all[0][0] + $cover, 0, $wide, $bmp.Height); $g.Dispose()
+            try { $r = Read-TitleDigits $bmp } finally { $bmp.Dispose() }
+            if ($null -ne $r.Images -and $r.Images -ne $n) { $bad += "$font $s：$n 盖住第 $cover 列起 $wide 列，读成 $($r.Images)" }
+        } } } } }
+        ($bad -join '; ') | Should Be ''
+    }
     It '标题用的字体不在常见的里面：在这台电脑的字体里找到最像的' {
         $keep = $script:DigitFonts
         try {

@@ -19,7 +19,7 @@ public static class MtDigits {
         public string Name; public double Advance; public float[][] Big; public int BigW, BigH; public double Top, Bottom, Lead; public bool Exact;
         public Dictionary<int, float[][]> Ready = new Dictionary<int, float[][]>();   // by blur
     }
-    public class Reading { public string Digits = ""; public double Fit, Lead, Behind; public string Face = ""; public int X, Y, W, High; public bool First, Sure; }
+    public class Reading { public string Digits = ""; public double Fit, Lead, Behind, Gap, Room; /* Gap, Room: empty place before and behind it, in digit heights */ public string Face = ""; public int X, Y, W, High; public bool First, Sure; }
 
     // How much each point differs from the background next to it, 0 to 1, so light text on dark works like dark on light.
     public static float[] Ink(byte[] p, int w, int h) {
@@ -90,7 +90,7 @@ public static class MtDigits {
         return found;
     }
     // The numbers that stand right behind a colon: left, right, top, bottom, how far the text
-    // goes on behind them, and where the colon starts.
+    // goes on behind them, and where the colon starts and ends.
     public static List<int[]> Numbers(float[] ink, int w, int h, float min) {
         var found = new List<int[]>();
         foreach (var colon in Colons(ink, w, h, min)) {
@@ -103,12 +103,12 @@ public static class MtDigits {
                     high = r[3] - r[2] + 1;
                     if (high < 0.35 * dots && r[0] - colon[1] < 0.6 * dots) continue;   // the end of a stroke of the character before the colon
                     if (high < 6 || high < 0.8 * dots || high > 2.8 * dots || Math.Abs(r[3] - baseLine) > Math.Max(1, 0.25 * high) || r[0] - colon[1] > 1.3 * high) break;
-                    box = new int[] { r[0], r[1], r[2], r[3], 0, colon[0] };
+                    box = new int[] { r[0], r[1], r[2], r[3], 0, colon[0], colon[1] };
                 } else {   // every digit is as high as the first one and stands on the same line; a bracket or a Chinese character is not
                     if (r[0] - box[1] - 1 > 0.9 * high) break;
                     if (Math.Abs(r[2] - box[2]) + Math.Abs(r[3] - box[3]) <= Slack(high)) { box[1] = r[1]; continue; }
                     int part = DigitPart(ink, w, r, box, min, Slack(high));   // a digit that touches the bracket behind it
-                    if (part >= 0) more = new int[] { box[0], part, box[2], box[3], 0, colon[0] };
+                    if (part >= 0) more = new int[] { box[0], part, box[2], box[3], 0, colon[0], colon[1] };
                     break;
                 }
             }
@@ -146,6 +146,11 @@ public static class MtDigits {
     static void Extent(float[] ink, int w, int h, int from, int to, float min, out int top, out int bottom) {
         top = h; bottom = -1;
         for (int x = Math.Max(0, from); x <= Math.Min(w - 1, to); x++) for (int y = 0; y < h; y++) if (ink[y * w + x] >= min) { top = Math.Min(top, y); bottom = Math.Max(bottom, y); }
+    }
+    // Empty columns between the box and the next ink behind it.
+    static int Behind(float[] ink, int w, int h, int[] box) {
+        for (int x = box[1] + 1; x < w; x++) for (int y = box[2]; y <= box[3]; y++) if (ink[y * w + x] >= 0.3f) return x - box[1] - 1;
+        return w;
     }
     static int Slack(int high) { return Math.Max(1, (int)(0.1 * high)); }
     // Right end of the text behind a colon; a wide empty place ends it.
@@ -289,7 +294,7 @@ public static class MtDigits {
 
     // A reading only counts when every digit fits one of the ten well and the next best one clearly less,
     // and when nothing next to it could be one more digit.
-    const double MinFit = 0.88, MinLead = 0.08, MaxNeighbour = 0.6;
+    const double MinFit = 0.88, MinLead = 0.10, MaxNeighbour = 0.6;
 
     public static Dictionary<int, Face[]> NoFaces() { return new Dictionary<int, Face[]>(); }
     static readonly float[] Strengths = { 0.35f, 0.5f, 0.65f };
@@ -323,26 +328,57 @@ public static class MtDigits {
             if (best == null) continue;
             foreach (var r in list) if (r.Fit >= best.Fit - 0.02 && r.Digits != best.Digits) same = false;   // two fonts that fit alike must agree
             best.X = box[0]; best.Y = box[2]; best.W = box[1] - box[0] + 1; best.High = box[3] - box[2] + 1; best.First = first;
+            best.Gap = (double)(box[0] - box[6]) / best.High; best.Room = (double)Behind(ink, w, h, box) / best.High;
             best.Sure = same && best.Fit >= MinFit && best.Lead >= MinLead && (best.Behind < MaxNeighbour || !first) && Alone(ink, w, h, box);
             all.Add(best);
         }
         all.Sort((a, b) => a.Sure != b.Sure ? (a.Sure ? -1 : 1) : b.Fit.CompareTo(a.Fit));
         return all;
     }
-    static bool Also(List<Reading> all, string digits) { foreach (var q in all) if (!q.First && q.Sure && q.Digits == digits) return true; return false; }
-    // The number that all sure readings agree on; -1 when there is none or they differ.
-    public static int Number(List<Reading> all, bool first) {
-        string digits = null;
+    // The number that all sure readings agree on; null when there is none or they differ.
+    static Reading Agreed(List<Reading> all, bool first) {
+        Reading best = null;
         foreach (var r in all) {
             if (!r.Sure || r.First != first) continue;
-            if (digits != null && digits != r.Digits) return -1;
-            digits = r.Digits;
+            if (best != null && best.Digits != r.Digits) return null;
+            if (best == null || r.Fit > best.Fit) best = r;
             foreach (var q in all)   // a longer number at the same place, or a shorter one that fits better, leaves a doubt even when it is not sure
-                if (q.First == first && q.Digits != digits && q.Fit >= 0.8 && q.X <= r.X + 1 && (q.X + q.W >= r.X + r.W - 1 || q.Fit > r.Fit + 0.04)) return -1;
+                if (q.First == first && q.Digits != r.Digits && q.Fit >= 0.8 && q.X <= r.X + 1 && (q.X + q.W >= r.X + r.W - 1 || q.Fit > r.Fit + 0.04)) return null;
         }
-        if (first && digits != null) foreach (var q in all)   // 68 pictures but 168 copies: more likely a digit that could not be seen
-            if (!q.First && q.Fit >= MinFit && q.Digits.Length > digits.Length && (q.Digits.EndsWith(digits) || q.Digits.StartsWith(digits)) && !Also(all, digits)) return -1;
-        return digits == null || (digits.Length > 1 && digits[0] == '0') ? -1 : int.Parse(digits);
+        return best != null && best.Digits.Length > 1 && best.Digits[0] == '0' ? null : best;
+    }
+    // The second number (copies) as something to hold the first one against: the longest sure reading, whole and not a part of it.
+    static Reading Copies(List<Reading> all) {
+        foreach (bool whole in new bool[] { true, false }) {
+            Reading best = null; bool same = true;
+            foreach (var r in all) {
+                if (r.First || !r.Sure || (whole && r.Behind >= MaxNeighbour)) continue;
+                if (best == null || r.Digits.Length > best.Digits.Length) { best = r; same = true; }
+                else if (r.Digits.Length == best.Digits.Length) { if (r.Digits != best.Digits) same = false; else if (r.Fit > best.Fit) best = r; }
+            }
+            if (best != null) return same ? best : null;
+        }
+        return null;
+    }
+    // Both numbers are written in the same font and size, so an undamaged one looks just as clear as the other. When the first
+    // number (pictures) is less clear, lower, or stands further from its neighbours, a stroke or a digit is missing: a 4 with its
+    // left side gone looks like a 1. Then it does not count, however well it seems to fit.
+    static bool Whole(List<Reading> all, Reading r) {
+        if (r.Room > 1.25) return false;                          // a digit is missing between the number and the text behind it
+        var copies = Copies(all);
+        foreach (var q in all) {
+            if (q.First) continue;
+            // 68 pictures but 168 copies: more likely a digit that could not be seen
+            if (q.Fit >= MinFit && q.Digits.Length > r.Digits.Length && (q.Digits.EndsWith(r.Digits) || q.Digits.StartsWith(r.Digits))) return false;
+            if (copies == null && (q.W > r.W + 0.5 * r.High || (q.Fit >= 0.85 && q.Digits != r.Digits))) return false;
+        }
+        if (copies == null) return r.Fit >= 0.93 && r.Gap <= 0.9;   // nothing to hold it against
+        return r.Fit >= copies.Fit - 0.025 && Math.Abs(r.High - copies.High) <= Slack(copies.High) && r.Gap <= copies.Gap + 0.3;
+    }
+    // The first number (pictures) or the second (copies); -1 when it cannot be told for sure.
+    public static int Number(List<Reading> all, bool first) {
+        var r = Agreed(all, first);
+        return r == null || (first && !Whole(all, r)) ? -1 : int.Parse(r.Digits);
     }
 }
 "@
