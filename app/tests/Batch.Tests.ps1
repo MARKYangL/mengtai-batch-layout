@@ -4,6 +4,7 @@
 . (Join-Path $PSScriptRoot '..\src\DtpNames.ps1')
 . (Join-Path $PSScriptRoot '..\src\Steps.ps1')
 . (Join-Path $PSScriptRoot '..\src\Laid.ps1')
+. (Join-Path $PSScriptRoot '..\src\Others.ps1')
 . (Join-Path $PSScriptRoot '..\src\Sort.ps1')
 . (Join-Path $PSScriptRoot '..\src\Groups.ps1')
 

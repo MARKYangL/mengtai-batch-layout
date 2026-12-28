@@ -300,7 +300,7 @@ function Get-LaidQuestions($folders) {
     $again = @(); $unsure = @()
     $picked = @{}; foreach ($f in $folders) { $picked[$f.Path] = $true }
     foreach ($f in $folders) {
-        if ($f.LaidKind -in 'done', 'sent', 'again') { $again += $f }
+        if ($f.LaidKind -in 'done', 'sent', 'again', 'other', 'othernew') { $again += $f }   # other, othernew: on another machine, see Others.ps1
         elseif ($f.LaidKind -eq 'twin') { if ($picked.ContainsKey($f.LaidTwin) -or ($f.Group -and $f.LaidMark.Kind -eq 'again')) { $again += $f } }   # only one of the two is ticked: fine
         elseif ($f.LaidKind -in 'part', 'changed', 'maybe') { $unsure += $f }
     }
@@ -370,6 +370,7 @@ function Invoke-LaidTick {
 
 # Before a batch: looks once more, a file may have been saved since. Ticks stay as they are.
 function Wait-LaidScan {
+    try { Wait-OtherLook } catch { }   # the records of the other machines never hold up a batch
     Start-LaidScan $script:PrintFolder
     $end = (Get-Date).AddMilliseconds($script:LaidTimeout + 5000)
     while (-not $script:LaidScan.Done.IsCompleted -and (Get-Date) -lt $end) { Wait-ForLaid }

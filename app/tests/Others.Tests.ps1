@@ -1,0 +1,157 @@
+﻿# 别的机器排过没有：读统计网页的记录。others.json 是用真的网页代码存出来的记录，里面的单、机器、组密码都是编的。
+. (Join-Path $PSScriptRoot '..\src\Update.ps1')
+. (Join-Path $PSScriptRoot '..\src\Laid.ps1')
+. (Join-Path $PSScriptRoot '..\src\Others.ps1')
+. (Join-Path $PSScriptRoot 'FakeHub.ps1')
+
+$fix = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'others.json')))
+$realKey = 'g23c7YtGGM9StSVx21elPOAUyd0ap+idVSiMUn8wAxM='
+$saved = ([DateTime]::SpecifyKind([DateTime]'2026-12-28 10:00', 'Utc')).ToLocalTime()   # when「6 九组 29-39」of 1号机 was saved
+$before = $saved.AddHours(-1); $after = $saved.AddHours(5)
+function Pic([int]$n) { return '1_L_D26122800{0:00000000}_AB01_正面_店.psd' -f $n }
+function Ord([int]$no, [int]$pack) { return "GOFO-$no，九组多件-2件-$pack【某某仓库】" }
+function Wait-ForLaid { Start-Sleep -Milliseconds 20 }
+function Show-LaidMarks { $script:Painted++ }
+
+function New-Hub([string[]]$leave = @()) {
+    if ($script:Hub) { $script:Hub.Close() }
+    $script:Hub = New-Object FakeHub; [MtShare]::Api = $script:Hub.Url
+    foreach ($p in $fix.records.PSObject.Properties) {
+        if ($leave -contains $p.Name) { continue }
+        $script:Hub.Files["data/$($fix.gid)/$($p.Name.Replace('2026-12-28', (Get-Date).ToString('yyyy-MM-dd')))"] = [string]$p.Value
+    }
+    Reset-Others; $script:ShareLost = $false; $script:LaidScan = $null
+    $script:Share = @{ Repo = 'o/r'; Token = 't'; Gid = [string]$fix.gid; Key = $realKey }
+}
+function Look { Start-OtherLook; [void]$script:OtherLook.Done.Wait(30000); return (Receive-OtherLook) }
+# What the other machines have of one folder with these pictures.
+function See([string]$name, [string[]]$pics, [DateTime]$time = $before, [string[]]$tpf = @(), [DateTime[]]$times = @()) {
+    $d = "C:\今天\九组\$name"
+    return [MtShare]::Compare([string[]]@($d), [string[]]@($pics | ForEach-Object { "$d\$_" }), [DateTime[]]@($time), $tpf, $times)[0]
+}
+
+Describe '和网页算得一样' {
+    It '组密码算出来的文件夹名和钥匙' { $g = ''; $k = ''; [MtShare]::Derive($fix.pass, [ref]$g, [ref]$k); $g | Should Be $fix.gid; $k | Should Be $realKey }
+    foreach ($p in $fix.ids.PSObject.Properties) { It "图的记号：$($p.Name.Substring(0, [Math]::Min(20, $p.Name.Length)))" { [MtShare]::PicId($p.Name) | Should Be $p.Value } }
+    It '记录被改过一位、钥匙不对：打不开，不当成空的' {
+        $o = ConvertFrom-Json $fix.records.'peers/dA.json'; $iv = [Convert]::FromBase64String($o.iv); $ct = [Convert]::FromBase64String($o.ct); $key = [Convert]::FromBase64String($realKey)
+        [Text.Encoding]::UTF8.GetString([MtShare]::Open($key, $iv, $ct)) -like '{"name":"甲"*' | Should Be $true
+        $ct[5] = $ct[5] -bxor 1; { [MtShare]::Open($key, $iv, $ct) } | Should Throw
+        $ct[5] = $ct[5] -bxor 1; $key[0] = $key[0] -bxor 1; { [MtShare]::Open($key, $iv, $ct) } | Should Throw
+    }
+    It '认得末尾 6 位随机数的包名' {
+        [MtShare]::IsPack((Ord 29 111111)) | Should Be $true; [MtShare]::IsPack('GOFO-29，九组-111111') | Should Be $true
+        [MtShare]::IsPack('CBS-1，红组【店 20261228】') | Should Be $false; [MtShare]::IsPack('GOFO-29，九组') | Should Be $false
+    }
+}
+
+Describe '一张张对' {
+    New-Hub; [void](Look)
+    It '读到了' { $script:OtherState | Should Be 'ok'; [MtShare]::Bad | Should Be 0 }
+    It '每张图都在：排过，写明机器、时间、文件' {
+        $o = See (Ord 29 111111) @((Pic 1), (Pic 2)); $o.Kind | Should Be 'full'; $o.Newer | Should Be $false; $o.Exact | Should Be $true
+        Get-OtherText $o $saved | Should Be "「1号机」 $($saved.ToString('H:mm')) 排过：6 九组 29-39"
+    }
+    It '这边的图后来又存过：说出来' { $o = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $o.Kind | Should Be 'full'; $o.Newer | Should Be $true }
+    It '两台电脑各下各的，包名末尾不一样：靠图名里的单号照样认得' { (See (Ord 29 999999) @((Pic 1), (Pic 2))).Kind | Should Be 'full' }
+    It '少一张：只排过一部分' { $o = See (Ord 39 111112) @((Pic 3), (Pic 4)); $o.Kind | Should Be 'part'; $o.Hits | Should Be 1; (Get-OtherText $o $saved) -like '*只排过 1/2 张*' | Should Be $true }
+    It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张' | Should Be $true }
+    It '网页上手动去掉勾的文件（取消了的）：不算排过' { $o = See (Ord 59 111114) @((Pic 6)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true }
+    It '图名没有单号：同一个包才算' {
+        (See (Ord 69 111115) @('1.psd', '2.psd')).Kind | Should Be 'full'
+        (See (Ord 69 222222) @('1.psd', '2.psd')).Kind | Should Be 'none'; (See 'GOFO-69，九组' @('1.psd')).Kind | Should Be 'none'
+    }
+    It '计划名每天一样、单不一样：不会误标' { (See (Ord 29 333333) @((Pic 101), (Pic 102))).Kind | Should Be 'none' }
+    It '网页旧版存的记录：要同一个包、张数够' {
+        $o = See (Ord 79 111116) @((Pic 7), (Pic 8)); $o.Kind | Should Be 'full'; $o.Exact | Should Be $false; (Get-OtherText $o $saved) -like '「2号机」*（按张数对的）*' | Should Be $true
+        (See (Ord 89 111117) @((Pic 9), (Pic 10))).Kind | Should Be 'part'; (See (Ord 79 444444) @((Pic 7), (Pic 8))).Kind | Should Be 'none'
+    }
+    It '这台电脑自己存的 .tpf 不算别的机器' {
+        (See (Ord 29 111111) @((Pic 1), (Pic 2)) $before @('D:\当天打印文件\12.28\6 九组 29-39.tpf') @($saved)).Kind | Should Be 'none'
+        (See (Ord 29 111111) @((Pic 1), (Pic 2)) $before @('D:\当天打印文件\12.27\6 九组 29-39.tpf') @($saved.AddDays(-1))).Kind | Should Be 'full'
+    }
+    It '空文件夹：什么都不说' { (See (Ord 29 111111) @()).Kind | Should Be 'none' }
+    It '每台机器有多新：网页开没开、哪台是这台' {
+        $m = @([MtShare]::Machines([string[]]@('D:\x\1 九组 79-89.tpf'), [DateTime[]]@($saved.AddMinutes(20)), $saved.AddMinutes(62)))
+        ($m | ForEach-Object { $_.Name }) -join ',' | Should Be '1号机,2号机'; $m[0].Open | Should Be $true; $m[0].Files | Should Be 4; $m[0].Mine | Should Be $false; $m[1].Mine | Should Be $true
+        @([MtShare]::Machines([string[]]@(), [DateTime[]]@(), $saved.AddHours(9)))[0].Open | Should Be $false
+    }
+}
+
+Describe '合到这台的标记里' {
+    New-Hub; [void](Look); $none = @{ Kind = 'none'; Text = '' }
+    $full = See (Ord 29 111111) @((Pic 1), (Pic 2)); $newer = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $part = See (Ord 39 111112) @((Pic 3), (Pic 4))
+    foreach ($c in @(@('none', $full, 'other'), @('none', $newer, 'othernew'), @('none', $part, 'part'), @('part', $full, 'other'), @('changed', $full, 'other'), @('changed', $newer, 'changed'), @('again', $part, 'again'), @('done', $full, 'done'), @('sent', $full, 'sent'), @('twin', $part, 'twin'))) {
+        It "这台 $($c[0])，别的机器 $($c[1].Kind)$(if ($c[1].Newer) { '（这边更新）' })：$($c[2])" { (Join-OtherState @{ Kind = $c[0]; Text = 'x' } $c[1] $saved).Kind | Should Be $c[2] }
+    }
+    It '没连、没对上：原样' { (Join-OtherState $none $null $saved).Text | Should Be ''; (Join-OtherState @{ Kind = 'part'; Text = 'y' } (See 'a' @('b.psd')) $saved).Text | Should Be 'y' }
+    It '别的机器排过的，不自己去掉勾' { foreach ($k in 'other', 'othernew') { Test-LaidTick 'ok' $k | Should Be $true } }
+    It '开始前问：排全的可以跳过，排了一部分的回去看' {
+        $q = Get-LaidQuestions @([PSCustomObject]@{ Path = 'a'; LaidKind = 'other' }, [PSCustomObject]@{ Path = 'b'; LaidKind = 'othernew' }, [PSCustomObject]@{ Path = 'c'; LaidKind = 'part' }, [PSCustomObject]@{ Path = 'd'; LaidKind = 'none' })
+        ($q.Again | ForEach-Object { $_.Path }) -join '' | Should Be 'ab'; ($q.Unsure | ForEach-Object { $_.Path }) -join '' | Should Be 'c'
+    }
+}
+
+Describe '读的时候' {
+    It '没变的不重复读，只用 GET' {
+        New-Hub; [void](Look); $n = $script:Hub.Log.Count; Look | Should Be $true; $script:OtherShown = [MtShare]::Version
+        $script:Hub.Log.Count | Should Be ($n + 1); Look | Should Be $false
+        @($script:Hub.Log | Where-Object { $_ -notlike 'GET /repos/o/r/contents/data/*' }).Count | Should Be 0
+    }
+    It '多一台机器、删一台机器：都跟着变' {
+        New-Hub @('2026-12-28/2号机.json'); [void](Look); (See (Ord 79 111116) @((Pic 7), (Pic 8))).Kind | Should Be 'none'
+        $p = "data/$($fix.gid)/$((Get-Date).ToString('yyyy-MM-dd'))/2号机.json"; $script:Hub.Files[$p] = [string]$fix.records.'2026-12-28/2号机.json'
+        [void](Look); (See (Ord 79 111116) @((Pic 7), (Pic 8))).Kind | Should Be 'full'
+        [void]$script:Hub.Files.Remove($p); [void](Look); (See (Ord 79 111116) @((Pic 7), (Pic 8))).Kind | Should Be 'none'
+    }
+    It '7 天以前的不读' {
+        New-Hub; $old = (Get-Date).AddDays(-8).ToString('yyyy-MM-dd'); $script:Hub.Files["data/$($fix.gid)/$old/3号机.json"] = 'x'; [void](Look)
+        @($script:Hub.Log | Where-Object { $_ -like "*$old*" }).Count | Should Be 0; $script:OtherState | Should Be 'ok'
+    }
+    It '有一份坏了：别的照样，说出有几份读不出来' {
+        New-Hub; $script:Hub.Files["data/$($fix.gid)/$((Get-Date).ToString('yyyy-MM-dd'))/3号机.json"] = '{"v":1,"iv":"AAAAAAAAAAAAAAAA","ct":"AAAAAAAAAAAAAAAAAAAAAAAA"}'; [void](Look)
+        (See (Ord 29 111111) @((Pic 1), (Pic 2))).Kind | Should Be 'full'; Get-OtherGap (Get-Date) | Should Be '别的机器有 1 份记录读不出来'
+    }
+    foreach ($c in @(@(401, 'key', '*密钥过期了*'), @(500, 'net', '没连上*'), @(429, 'busy', '没连上*'))) {
+        It "GitHub 返回 $($c[0])：之前读到的还在，写明只到几点" {
+            New-Hub; [void](Look); $script:Hub.Fail = $c[0]; [void](Look); $script:OtherState | Should Be $c[1]
+            (See (Ord 29 111111) @((Pic 1), (Pic 2))).Kind | Should Be 'full'; $g = Get-OtherGap (Get-Date); $g -like $c[2] | Should Be $true; $g -like '*只看到 * 为止的' | Should Be $true
+            (Get-OtherLine (Get-Date)).Color | Should Not Be 'grey'
+        }
+    }
+    It '一打开就没网：不说「没排过」，说一条都没看到' { New-Hub; $script:Hub.Close(); [void](Look); $script:OtherState | Should Be 'net'; Get-OtherGap (Get-Date) | Should Be '没连上别的机器的记录，一条都没看到' }
+    It 'GitHub 很慢：开始排版最多等几秒' {
+        New-Hub; $script:Hub.Delay = 3000; $script:OtherWait = 600
+        try { $w = [Diagnostics.Stopwatch]::StartNew(); Wait-OtherLook; $w.ElapsedMilliseconds -lt 2500 | Should Be $true; Get-OtherGap (Get-Date) | Should Be '别的机器的记录还没读完' } finally { $script:OtherWait = 4000; [void]$script:OtherLook.Done.Wait(60000) }
+    }
+    It '没连过的电脑：不读、不等、不提醒' { New-Hub; $script:Share = $null; Wait-OtherLook; Invoke-OtherTick; $script:Hub.Log.Count | Should Be 0; Get-OtherGap (Get-Date) | Should Be ''; (Get-OtherLine (Get-Date)).Color | Should Be 'blue' }
+    It '换了组：上一组的记录不留着' { New-Hub; [void](Look); Reset-Others; (See (Ord 29 111111) @((Pic 1), (Pic 2))).Kind | Should Be 'none' }
+    It '窗口每秒叫一次：读完就更新列表一次' {
+        New-Hub; $script:Painted = 0; $script:LaidShown = $true; $script:LaidScan = @{ Done = @{ IsCompleted = $false } }
+        Invoke-OtherTick; [void]$script:OtherLook.Done.Wait(30000); Invoke-OtherTick; Invoke-OtherTick; $script:Painted | Should Be 1; $script:LaidScan = $null
+    }
+}
+
+Describe '连上这台电脑' {
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"r":"o/r","t":"t"}'))
+    It '认得邀请链接，前后有别的字也行' {
+        foreach ($t in "https://x.test/p/#join=$b64", "点这个 https://x.test/p/#join=$([Uri]::EscapeDataString($b64)) 谢谢") { $k = ConvertFrom-InviteLink $t; $k.Repo | Should Be 'o/r'; $k.Token | Should Be 't' }
+        foreach ($t in '', 'https://x.test/p/', 'https://x.test/p/#join=abc', "#join=$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"r":"../x y","t":"t"}')))") { ConvertFrom-InviteLink $t | Should Be $null }
+    }
+    It '密码对：连上' { New-Hub; $l = [MtShare]::Connect('o/r', 't', $fix.pass).Result; $l.Problem | Should Be ''; $l.Gid | Should Be $fix.gid; $l.Key | Should Be $realKey }
+    foreach ($c in @(@('o/r', 't', '错的', 'pass'), @('o/r', 'bad', 'x', 'key'), @('o/none', 't', 'x', 'gone'))) {
+        It "连不上要说清楚：$($c[3])" { New-Hub; $l = [MtShare]::Connect($c[0], $c[1], $c[2]).Result; $l.Problem | Should Be $c[3]; $l.Key | Should Be ''; Get-LinkProblem $c[3] | Should Not Be '' }
+    }
+    It '存下来，重开还在；文件里看不到密钥；断开就删掉' {
+        $script:DataDir = Join-Path $TestDrive 'data'; Set-Share 'o/r' 'github_pat_SECRET' @{ Gid = $fix.gid; Key = $realKey }; $script:Share = $null
+        $f = Join-Path $script:DataDir 'share.dat'; $t = [IO.File]::ReadAllText($f); ($t -match 'SECRET' -or $t.Contains($realKey)) | Should Be $false
+        Read-Share; $script:Share.Token | Should Be 'github_pat_SECRET'; $script:Share.Key | Should Be $realKey
+        Clear-Share; Test-Path -LiteralPath $f | Should Be $false; Read-Share; $script:Share | Should Be $null; $script:ShareLost | Should Be $false
+    }
+    It '文件坏了、是别的 Windows 用户存的：说要重新连，不当成没连过' {
+        $script:DataDir = Join-Path $TestDrive 'data2'; New-Item -ItemType Directory -Path $script:DataDir | Out-Null; [IO.File]::WriteAllText((Join-Path $script:DataDir 'share.dat'), '01000000abcd')
+        Read-Share; $script:ShareLost | Should Be $true; Get-OtherGap (Get-Date) | Should Be '别的机器的记录要重新连一次才看得到'
+    }
+}
+if ($script:Hub) { $script:Hub.Close() }
+[MtShare]::Api = 'https://api.github.com'; [MtShare]::Forget()
