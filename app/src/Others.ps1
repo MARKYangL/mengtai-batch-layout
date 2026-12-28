@@ -296,7 +296,9 @@ public class MtShare {
     static string Leaf(string p) { int i = p.LastIndexOfAny(new[] { '\\', '/' }); return i < 0 ? p : p.Substring(i + 1); }
     static string Parent(string p) { int i = p.LastIndexOfAny(new[] { '\\', '/' }); return i < 0 ? "" : p.Substring(0, i); }
     static string Stem(string n) { int i = n.LastIndexOf('.'); return i > 0 && Array.IndexOf(Kinds, n.Substring(i).ToLowerInvariant()) >= 0 ? n.Substring(0, i) : n; }
-    static bool HasOrderNumber(string s) { int now = 0; foreach (char c in s) { now = c >= '0' && c <= '9' ? now + 1 : 0; if (now >= 10) return true; } return false; }
+    // D2612150000001234: D, the day, ten more digits (see Laid.ps1). An item number (货号) is on many orders and is not one.
+    static readonly System.Text.RegularExpressions.Regex orderNumber = new System.Text.RegularExpressions.Regex("(?<![A-Za-z0-9])[Dd][0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[0-9]{6,14}(?![0-9])");
+    public static bool HasOrderNumber(string s) { return orderNumber.IsMatch(s); }
     // GOFO-8，八组多件-2件-123456【某某仓库】: the six digits are made anew for every pack, so the same name is the same pack.
     public static bool IsPack(string folder) {
         int e = folder.IndexOf('【'); string s = (e < 0 ? folder : folder.Substring(0, e)).TrimEnd(); int d = 0;

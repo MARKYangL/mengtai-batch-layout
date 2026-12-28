@@ -80,6 +80,13 @@ Describe '对照文件夹' {
         New-World; [void](Add-Order 'GOFO-19，八组' $early @('1.psd')); Save-Tpf '12.25/1.tpf' $saved @('C:\q\GOFO-18，八组\1.psd')
         (Look)[0].Kind | Should Be 'none'
     }
+    foreach ($n in '1_L_69000123456789_正面_店.psd', '1_L_CJ0137300000012345_正面_店.psd', '1_1734567890123.psd', '1_L_D9913451234567890_店.psd') {
+        It "图名里只有货号、没有单号（$n）：别的单有同名的图，不算排过，也不算重复" {
+            New-World; [void](Add-Order 'GOFO-18，八组-111111' $early @($n)); [void](Add-Order 'GOFO-28，八组-222222' $early @($n)); Save-Tpf '12.26/1.tpf' $saved @("C:\q\GOFO-18，八组-333333\$n")
+            $s = Look; $s[0].Kind | Should Be 'none'; $s[1].Kind | Should Be 'none'
+        }
+    }
+    It '认得真的单号，后面跟着货号也行' { foreach ($n in '1_XL_D2612150000001234_69000_CJ01373_某公司.png', '1_110_D261216000002_WS-79000.psd') { [MtLaid]::HasOrderNumber($n) | Should Be $true } }
     It '同一单的左腿排过，不等于右腿排过' {
         New-World; [void](Add-Order 'GOFO-18，八组-123456' $early @('1_D2612260000000001_右腿.psd')); Save-Tpf '12.25/1.tpf' $saved @('C:\q\GOFO-18，八组-123456\1_D2612260000000001_左腿.psd')
         (Look)[0].Kind | Should Be 'none'

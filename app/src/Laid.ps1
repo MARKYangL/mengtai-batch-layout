@@ -163,8 +163,11 @@ public class MtLaid {
     static readonly string[] Kinds = { ".psd", ".png", ".jpg", ".jpeg", ".tif", ".tiff" };
     static bool SamePath(string a, string b) { return string.Equals(a.Replace('/', '\\'), b.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase); }
 
-    // 1_L_D1234567890123456_... holds an order number: ten or more digits in a row.
-    public static bool HasOrderNumber(string name) { return DigitRun(name) >= 10; }
+    // 1_L_D2612150000001234_69000_... holds an order number: D, the day it was made (261215) and ten more digits. A long
+    // number of another kind is an item number (货号). Many orders have the same one, so it says nothing about the piece.
+    // The same rule is in Others.ps1 and Plans.ps1.
+    static readonly System.Text.RegularExpressions.Regex orderNumber = new System.Text.RegularExpressions.Regex("(?<![A-Za-z0-9])[Dd][0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[0-9]{6,14}(?![0-9])");
+    public static bool HasOrderNumber(string name) { return orderNumber.IsMatch(name); }
     static int DigitRun(string s) {
         int best = 0, now = 0;
         foreach (char c in s) { now = c >= '0' && c <= '9' ? now + 1 : 0; if (now > best) best = now; }

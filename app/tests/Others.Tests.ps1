@@ -66,6 +66,18 @@ Describe '一张张对' {
         (See (Ord 69 111115) @('1.psd', '2.psd')).Kind | Should Be 'full'
         (See (Ord 69 222222) @('1.psd', '2.psd')).Kind | Should Be 'none'; (See 'GOFO-69，九组' @('1.psd')).Kind | Should Be 'none'
     }
+    It '图名里只有货号、没有单号：别的包一律不标，同一个包才算' {
+        $script:Hub.Files["data/$($fix.gid)/$((Get-Date).ToString('yyyy-MM-dd'))/3号机.json"] = [string]$fix.itemOnly; [void](Look)
+        try {
+            $n = @('1_L_69000123456789_正面_店.psd', '2_L_CJ0137300000012345_正面_店.psd')
+            (See (Ord 39 666666) $n).Kind | Should Be 'none'; (See 'GOFO-39，九组多件-2件' $n).Kind | Should Be 'none'; (See (Ord 49 666666) @($n[0])).Kind | Should Be 'none'
+            (See (Ord 39 666666) @($n[0], (Pic 1))).Hits | Should Be 1
+            (See (Ord 39 555555) $n).Kind | Should Be 'full'   # the very same pack, copied from one PC to the other
+        } finally { $script:Hub.Files.Remove("data/$($fix.gid)/$((Get-Date).ToString('yyyy-MM-dd'))/3号机.json") | Out-Null; [void](Look) }
+    }
+    foreach ($c in @(@('1_XL_D2612150000001234_69000_CJ01373_某公司.png', $true), @('D261215000001.psd', $true), @('1_L_69000123456789_店.psd', $false), @('1_1734567890123.psd', $false), @('1_L_D9913451234567890_店.psd', $false), @('1_AD2612150000001234.psd', $false), @('1_D261215.psd', $false))) {
+        It "单号还是货号：$($c[0])" { [MtShare]::HasOrderNumber($c[0]) | Should Be $c[1]; [MtLaid]::HasOrderNumber($c[0]) | Should Be $c[1] }
+    }
     It '计划名每天一样、单不一样：不会误标' { (See (Ord 29 333333) @((Pic 101), (Pic 102))).Kind | Should Be 'none' }
     It '网页旧版存的记录：要同一个包、张数够' {
         $o = See (Ord 79 111116) @((Pic 7), (Pic 8)); $o.Kind | Should Be 'full'; $o.Exact | Should Be $false; (Get-OtherText $o $saved) -like '2号机排过*，按张数对的：*' | Should Be $true

@@ -103,7 +103,9 @@ public class MtPlans {
         var n = Leaf(path); int i = n.LastIndexOf('.');
         return i > 0 && Array.IndexOf(Kinds, n.Substring(i).ToLowerInvariant()) >= 0 ? n.Substring(0, i) : n;
     }
-    static bool HasOrderNumber(string name) { return Regex.IsMatch(name, @"[0-9]{10}"); }
+    // See Laid.ps1: an item number (货号) is not an order number.
+    static readonly Regex orderNumber = new Regex("(?<![A-Za-z0-9])[Dd][0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[0-9]{6,14}(?![0-9])");
+    static bool HasOrderNumber(string name) { return orderNumber.IsMatch(name); }
 
     // ---------- names ----------
     // Without the browser's " (1)", the 【number】 in front, spaces, and the signs Windows does not allow in a name.
@@ -384,7 +386,7 @@ public class MtPlans {
     // How many orders these picture names belong to, or -1 when one of them holds no order number.
     static int OrdersIn(IEnumerable<string> stems) {
         var n = new MtNames(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in stems) { var m = Regex.Match(s, @"[0-9]{10,}"); if (!m.Success) return -1; n.Add(m.Value); }
+        foreach (var s in stems) { var m = orderNumber.Match(s); if (!m.Success) return -1; n.Add(m.Value); }
         return n.Count;
     }
 
