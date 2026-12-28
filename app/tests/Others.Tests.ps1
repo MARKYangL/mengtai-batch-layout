@@ -56,7 +56,7 @@ Describe '一张张对' {
     It '这边的图后来又存过：说出来' { $o = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $o.Kind | Should Be 'full'; $o.Newer | Should Be $true; (Get-OtherText $o $saved) -like '1号机排过*，这边的图比它新：*' | Should Be $true }
     It '两台电脑各下各的，包名末尾不一样：靠图名里的单号照样认得，写明不是同一个包' { $o = See (Ord 29 999999) @((Pic 1), (Pic 2)); $o.Kind | Should Be 'full'; $o.OtherPack | Should Be $true; (Get-OtherText $o $saved) -like '*那边是另一次打的包*' | Should Be $true; (See (Ord 29 111111) @((Pic 1), (Pic 2))).OtherPack | Should Be $false }
     It '少一张：只排过一部分' { $o = See (Ord 39 111112) @((Pic 3), (Pic 4)); $o.Kind | Should Be 'part'; $o.Hits | Should Be 1; (Get-OtherText $o $saved) -like '*只排过 1/2 张*' | Should Be $true }
-    It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张' | Should Be $true }
+    It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张（*' | Should Be $true }
     It '两张在平常的文件里、一张只在「故障」里：不写成 3/3' {
         $o = See (Ord 29 111111) @((Pic 1), (Pic 2), (Pic 5)); $o.Kind | Should Be 'part'; (Get-OtherText $o $saved) -like '1号机只排过 2/3 张*，还有 1 张只在补图、重打这类文件里：*' | Should Be $true
     }

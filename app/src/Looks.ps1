@@ -418,7 +418,7 @@ public class MtStrip : Control {
     }
     public void Restart() { timer.Enabled = MtLook.On && MtLook.Moving; last = DateTime.MinValue; Renew(); }
     public void Renew() { if (frame != null) { frame.Dispose(); frame = null; } Draw(); Spread(); }
-    void Spread() { Invalidate(); if (Parent == null) return; foreach (Control c in Parent.Controls) if (c is MtButton && c.Top < Bottom) c.Invalidate(); Primary(Parent); }
+    void Spread() { Invalidate(); foreach (Control c in Controls) c.Invalidate(); if (Parent == null) return; foreach (Control c in Parent.Controls) if (c is MtButton && c.Top < Bottom) c.Invalidate(); Primary(Parent); }
     static void Primary(Control p) { foreach (Control c in p.Controls) { var b = c as MtButton; if (b != null) { if (b.Primary && b.Visible && b.Enabled) b.Invalidate(); } else if (c is Panel) Primary(c); } }
     void Tick() {
         var f = FindForm();
@@ -521,6 +521,7 @@ function Set-WindowLook($f) {
     if (-not [MtLook]::On) { return }
     $todo = @($f); while ($todo.Count) { $c = $todo[0]; $todo = @($todo | Select-Object -Skip 1) + @($c.Controls)
         [MtLook]::Bars($c)
+        if ($c -is [MtField]) { $c.Box.BackColor = [MtLook]::Now.Lo; $c.Box.ForeColor = $ink }
         if ($c -is [System.Windows.Forms.ListBox]) { $c.BackColor = $paper; $c.ForeColor = $ink }
         if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat'; $c.BackColor = [MtLook]::Now.Card2; $c.ForeColor = $ink } }
 }
@@ -541,6 +542,7 @@ function Set-Look([string]$id) {
     $strip.TextRight = $btnSort.Left - 14; $strip.Visible = $on; $strip.SendToBack(); Show-Readout
     foreach ($m in $menu, $menuLook.DropDown) { if ($on) { $m.Renderer = New-Object MtMenuPaint } else { $m.RenderMode = 'ManagerRenderMode' } }
     [MtLook]::Moving = $script:LookMotion; $strip.Restart(); $form.Invalidate($true)
+    try { Show-OtherLine } catch { }   # it stands on the picture at the top
 }
 # The large number: only with a look, and only where the window is wide enough for it.
 function Show-Readout { $readout.Visible = ([MtLook]::On -and $readout.Left -gt $cmbMethod.Right + 12) }

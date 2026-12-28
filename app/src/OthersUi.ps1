@@ -10,7 +10,15 @@ $lnkOther.Add_LinkClicked({ if (-not $script:Busy) { Show-OtherWindow } })
 function Show-OtherLine {
     $now = Get-Date; $l = Get-OtherLine $now
     $c = $(switch ($l.Color) { 'red' { $errInk } 'orange' { $warnInk } 'grey' { $grey } default { [MtUi]::Blue } })
-    if ($lnkOther.Text -ne $l.Text) { $lnkOther.Text = $l.Text; $lnkOther.Left = $lblVer.Left - $lnkOther.PreferredSize.Width - [int](14 * $uiScale) }   # it sizes itself to its letters
+    # On the picture that the looks have at the top it is a part of that picture, else its ground would be a dark box in it.
+    # The version is drawn there a little lower than in the original look, see MtStrip.
+    $on = [MtLook]::On; $under = $(if ($on) { $strip } else { $form }); $moved = ($lnkOther.Parent -ne $under)
+    if ($moved) { $lnkOther.Parent = $under; $lnkOther.BringToFront() }
+    if ($moved -or $lnkOther.Text -ne $l.Text) {
+        $lnkOther.Text = $l.Text; $k = [Math]::Max(1.0, $smallFont.Height / 16.0); $wide = $lnkOther.PreferredSize.Width   # it sizes itself to its letters
+        $lnkOther.Left = $(if ($on) { $strip.Width - [int](26 * $k) - [System.Windows.Forms.TextRenderer]::MeasureText($version, $smallFont).Width } else { $lblVer.Left }) - $wide - [int](14 * $uiScale)
+        $lnkOther.Top = $(if ($on) { [int](57 * $k) } else { $lblVer.Top })
+    }
     $lnkOther.LinkColor = $c; $lnkOther.VisitedLinkColor = $c
     $tipOther.SetToolTip($lnkOther, $(if ($script:OtherOk) { "$(Get-MomentText $script:OtherOk $now) 读过。点一下看每台机器" } else { '点一下设置或查看' }))
 }

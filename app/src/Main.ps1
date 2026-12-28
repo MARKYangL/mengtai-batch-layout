@@ -899,6 +899,8 @@ $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $uiFont
 $menuPlans = $menu.Items.Add('查漏单…')
 $menuPlans.Add_Click({ Start-PlanWindow })
+$menuOther = $menu.Items.Add('看别的机器排过哪些单…')
+$menuOther.Add_Click({ Show-OtherWindow })
 [void]$menu.Items.Add('-')
 $menuLook = New-LookMenu; [void]$menu.Items.Add($menuLook)
 [void]$menu.Items.Add('-')
@@ -915,9 +917,6 @@ $menuFolder.Add_Click({
     $p = Select-FolderByHand $script:PrintFolder
     if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
 })
-[void]$menu.Items.Add('-')
-$menuOther = $menu.Items.Add('看别的机器排过哪些单…')
-$menuOther.Add_Click({ Show-OtherWindow })
 [void]$menu.Items.Add('-')
 $menuTools = $menu.Items.Add('另外两个工具'); $menuTools.Enabled = $false
 $menuPlugin = $menu.Items.Add('安装打印计划插件')
