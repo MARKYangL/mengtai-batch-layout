@@ -63,7 +63,7 @@ function Update-GroupRows($orders) {
         }
         $grid.InvalidateRow($row.Index)
     }
-    if (-not $groups) { return @{ Text = "$($script:Groups.Count) 个组，$(@($orders).Count) 个单，还没勾。勾一个组就排那个组，勾几个组就一起排"; Issues = 0 } }
+    if (-not $groups) { return @{ Text = "$($script:Groups.Count) 个组，$(@($orders).Count) 个单，还没勾。勾一个组就排那个组，勾几个组就按编号一起排"; Issues = 0 } }
     $t = "勾了 $groups 个组、$ticked 个单，共 $psd 个 PSD"
     if ($bad) { $t += "，$bad 个缺 PSD" }
     if ($laid) { $t += "，排过的 $laid 个没勾" }

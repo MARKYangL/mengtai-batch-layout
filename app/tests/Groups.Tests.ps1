@@ -144,3 +144,20 @@ Describe '组那一行写什么' {
         $s.Status | Should Be 'error'; $s.Text | Should Be '勾了 1 个，缺 PSD 1 个，没编号排不了 1 个'
     }
 }
+
+Describe '几个组一起排的先后' {
+    function Laid-Order($orders) { return (@(Get-LayRows @($orders | ForEach-Object { @{ Tag = $_ } }) | ForEach-Object { ($_.Tag.Name -split '，')[0] + ($_.Tag.Name -replace '^.*，(..).*$', '$1') }) -join ' ') }
+    It '选总文件夹，每个组一个文件夹：按编号，不按组；编号当数字比' {
+        Laid-Order (Get-GroupOrders (Find-OrderGroups (New-Day '提前打印12.28' ($ten + $nine + $eight + '八组\GOFO-108，八组多件-1')))) | Should Be 'GOFO-8八组 GOFO-9九组 GOFO-10十组 GOFO-18八组 GOFO-19九组 GOFO-20十组 GOFO-28八组 GOFO-108八组'
+    }
+    It '几个组的单混在一个文件夹里：一样的先后' {
+        Laid-Order (Get-GofoFolders (New-Day '九组十组混合' @('GOFO-59，九组-1', 'GOFO-49，九组-2', 'GOFO-20，十组-3', 'GOFO-50，十组-4', 'GOFO-199，九组-5'))) | Should Be 'GOFO-20十组 GOFO-49九组 GOFO-50十组 GOFO-59九组 GOFO-199九组'
+    }
+    It '两个组编号一样：按平时组的先后' {
+        Laid-Order (Get-GroupOrders (Find-OrderGroups (New-Day '12.28' ($red + '九组\CBS-1，九组-1' + '九组\CBS-3，九组-2' + '白组\CBS-1，白组-3')))) | Should Be 'CBS-1九组 CBS-1白组 CBS-1红组 CBS-3九组 CBS-3红组 CBS-5红组'
+    }
+    It '没编号的：一个都不丢，放最后' {
+        Laid-Order @([PSCustomObject]@{ Name = '加急，九组'; Number = $null }, [PSCustomObject]@{ Name = 'GOFO-9，九组'; Number = 9 }) | Should Be 'GOFO-9九组 加急九组'
+    }
+    It '只有一个，或者一个都没有' { Laid-Order @([PSCustomObject]@{ Name = 'GOFO-9，九组'; Number = 9 }) | Should Be 'GOFO-9九组'; @(Get-LayRows @()).Count | Should Be 0 }
+}

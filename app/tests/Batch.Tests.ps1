@@ -285,12 +285,37 @@ Describe '总文件夹：几个组一起排' {
     }
     $day = [ordered]@{ '九组' = @(1, 2, 3); '红组' = @(1, 2, 3) }
     function Ticked { return (@(Get-CheckedRows | ForEach-Object { "$($_.Tag.Group.Label)$($_.Tag.Number)" }) -join ',') }
-    It '两个组各勾几个：一个接一个排，存成一个文件，名字两个组都写' {
-        Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('九组1', '九组2', '红组1') } | Should Be '放 发送 记录CBS-1，九组多件-100001 清空 放 发送 记录CBS-2，九组多件-100002 清空 放 发送 记录CBS-1，红组多件-100001 清空 存tpf 出prn'
+    # The orders in the way they went into Mengtai: 九组1 红组1 九组2
+    function Went { return (@($script:Did | Where-Object { $_ -like '记录*' } | ForEach-Object { if ($_ -match '-(\d+)，(..)多件') { "$($Matches[2])$($Matches[1])" } }) -join ' ') }
+    It '两个组各勾几个：按编号排，不是一个组排完再排下一个；存成一个文件，名字两个组都写' {
+        Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('九组1', '九组2', '红组1') } | Should Be '放 发送 记录CBS-1，九组多件-100001 清空 放 发送 记录CBS-1，红组多件-100001 清空 放 发送 记录CBS-2，九组多件-100002 清空 存tpf 出prn'
         $script:SavedAs | Should Be '1 九组-红组 1-2'
         Ticked | Should Be ''
         @($script:Folders | Where-Object { $_.Wanted }).Count | Should Be 3   # what was not laid out stays as it was
     }
+    $three = [ordered]@{ '八组' = @(8, 18, 28, 108); '九组' = @(9, 19, 29); '十组' = @(10, 20, 30) }
+    $threeAll = @(foreach ($g in $three.Keys) { foreach ($n in $three[$g]) { "$g$n" } })
+    It '八组九组十组一起排：8、9、10、18、19、20，小号在最前面，108 在 30 后面' {
+        [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $three $threeAll })
+        Went | Should Be '八组8 九组9 十组10 八组18 九组19 十组20 八组28 九组29 十组30 八组108'
+    }
+    It '九组 49 到 69、十组 20 到 50：十组的 20 最先' {
+        [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day ([ordered]@{ '九组' = @(49, 59, 69); '十组' = @(20, 30, 40, 50) }) @('九组49', '九组59', '九组69', '十组20', '十组30', '十组40', '十组50') })
+        Went | Should Be '十组20 十组30 十组40 九组49 十组50 九组59 九组69'
+    }
+    It '排到一半停住：再开始时从没排的小号接着，还是按编号' {
+        [void](Start-TestBatch @{ send = @($false, $false, $false, $false, $true) } @('Cancel') 1 @{} '' { Set-Day $three $threeAll })
+        Went | Should Be '八组8 九组9 十组10 八组18'
+        Ticked | Should Be '八组28,八组108,九组19,九组29,十组20,十组30'
+        $left = @((Ticked) -split ',')
+        [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $three $left })
+        Went | Should Be '九组19 十组20 八组28 九组29 十组30 八组108'
+    }
+    It '中间一个没发送成功，人工确认后：后面的顺序不变' {
+        [void](Start-TestBatch @{ send = @($false, $true) } @('Yes') 1 @{} '' { Set-Day $three @('八组8', '八组18', '九组9', '十组10') })
+        Went | Should Be '八组8 九组9 十组10 八组18'
+    }
+    It '只勾一个组：和以前一样' { [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $three @('九组9', '九组19', '九组29') }); Went | Should Be '九组9 九组19 九组29' }
     It '组那一行自己不算一个单' { [void](Start-TestBatch @{} @() 1 @{} '' { Set-Day $day @('红组3') }); $script:SavedAs | Should Be '1 红组 3' }
     It '红组 1 排完停住，九组 1 还没排：接着排的名字两个组都写，不会把红组 1 认成九组 1' {
         [void](Start-TestBatch @{ send = @($false, $true) } @('Cancel') 1 @{} '' { Set-Day $day @('红组1', '红组3'); $script:Doc = 'untitled.tpf'; $script:Answers = @('Yes', 'Cancel') })
