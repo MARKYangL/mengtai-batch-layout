@@ -30,13 +30,17 @@ function Show-OtherWindow {
 
 #「只选没排过的」. An order that another machine laid out from another pack is neither ticked nor left out without a word:
 # it was nearly always just downloaded twice, but it may have been corrected.
+# A new record can come in while the question is open. The answer only goes for the orders listed in it: the others keep
+# the tick they would have got, and are asked about before the batch starts.
 function Select-NotLaid {
     if ($script:Running) { return }
     $ask = @(Get-OrderRows | ForEach-Object { $_.Tag } | Where-Object { $_.LaidKind -eq 'othernew' -and (Test-LaidTick $_.Status $_.LaidKind) }); $again = $false
+    $listed = @{}; foreach ($f in $ask) { $listed[$f.Path] = $true }
+    $there = @{}; foreach ($r in Get-OrderRows) { if ($r.Tag.LaidKind -eq 'other') { $there[$r.Tag.Path] = $true } }
     if ($ask.Count) {
         $again = (Show-Ask "这 $($ask.Count) 个单别的机器排过，但那边不是同一次打的包，或者这边的图更新：`n`n$(Get-LaidLines $ask)`n`n一般只是两台都下载了。图要是改过，就要重新排。`n`n【是】勾上，重新排；`n【否】不勾它们。" 'YesNo' 'Warning' 'Button2') -eq 'Yes'
     }
-    Select-Rows { param($r) (Test-LaidTick $r.Tag.Status $r.Tag.LaidKind) -and $r.Tag.LaidKind -ne 'other' -and ($again -or $r.Tag.LaidKind -ne 'othernew') }
+    Select-Rows { param($r) (Test-LaidTick $r.Tag.Status $r.Tag.LaidKind) -and -not $there[$r.Tag.Path] -and ($again -or -not $listed[$r.Tag.Path]) }
 }
 
 # Fitted to the screen first, then made larger with the display scaling (see Main.ps1). What is anchored to the bottom

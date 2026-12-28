@@ -206,6 +206,35 @@ Describe '读的时候' {
     }
 }
 
+Describe '只选没排过的' {
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\src\OthersUi.ps1'), [ref]$null, [ref]$null)
+    . ([scriptblock]::Create($ast.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Select-NotLaid' }, $true).Extent.Text))
+    function Get-OrderRows { return $script:Rows }
+    function Get-LaidLines($folders) { return (@($folders | ForEach-Object { $_.Path }) -join ',') }
+    function Select-Rows([scriptblock]$want) { foreach ($r in $script:Rows) { $r.Tick = [bool](& $want $r) } }
+    function Show-Ask([string]$text) { $script:Said = $text; $script:Questions++; foreach ($p in $script:Meanwhile.Keys) { @($script:Rows | Where-Object { $_.Tag.Path -eq $p })[0].Tag.LaidKind = $script:Meanwhile[$p] }; return $script:Answer }
+    # $kinds: order -> what is known when the link is pressed; $meanwhile: what comes in while the question is open.
+    function Press([string]$answer, $kinds, [hashtable]$meanwhile = @{}) {
+        $script:Running = $false; $script:Answer = $answer; $script:Meanwhile = $meanwhile; $script:Questions = 0; $script:Said = ''
+        $script:Rows = @($kinds.Keys | ForEach-Object { [PSCustomObject]@{ Tick = $true; Tag = [PSCustomObject]@{ Path = $_; Status = 'ok'; LaidKind = $kinds[$_] } } })
+        Select-NotLaid
+        return (@($script:Rows | Where-Object { $_.Tick } | ForEach-Object { $_.Tag.Path }) -join ' ')
+    }
+    $all = [ordered]@{ a = 'none'; b = 'othernew'; c = 'other'; d = 'done'; e = 'part' }
+    It '【否】不勾列出来的，【是】勾上；那边排过同一个包的都不勾' { Press 'No' $all | Should Be 'a e'; $script:Said -like "*`n`nb`n`n*" | Should Be $true; Press 'Yes' $all | Should Be 'a b e' }
+    It '没有要问的就不问' { Press 'No' ([ordered]@{ a = 'none'; c = 'other' }) | Should Be 'a'; $script:Questions | Should Be 0 }
+    foreach ($late in 'othernew', 'other') {
+        It "问的时候别的机器又来了新记录（$late）：没列出来的单不会被去掉，开始前再问" {
+            foreach ($answer in 'No', 'Yes') {
+                Press $answer $all @{ a = $late } | Should Be $(if ($answer -eq 'No') { 'a e' } else { 'a b e' })
+                (Get-LaidQuestions @($script:Rows[0].Tag)).Again.Count | Should Be 1
+            }
+        }
+    }
+    It '问的时候列出来的那单又变了：答案还是算它的' { Press 'No' $all @{ b = 'other' } | Should Be 'a e'; Press 'Yes' $all @{ b = 'other' } | Should Be 'a b e' }
+    It '问的时候这台排完了、或者有了更新的一份：不勾' { Press 'No' $all @{ a = 'done' } | Should Be 'e'; Press 'Yes' $all @{ b = 'twin' } | Should Be 'a e' }
+}
+
 Describe '连上这台电脑' {
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"r":"o/r","t":"t"}'))
     It '认得邀请链接，前后有别的字也行' {
