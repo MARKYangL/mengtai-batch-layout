@@ -5,7 +5,7 @@
 function Show-Ask([string]$text, [string]$buttons = 'OK') { $script:Asked += $text; if ($buttons -eq 'OK') { return 'OK' }; return $script:Answer }
 function Show-Info([string]$text) { [void](Show-Ask $text) }
 function Show-Checked { }
-function Restart-ForUpdate([bool]$asked = $false) { $script:Restarts++; $script:ByHand = $asked }
+function Restart-ForUpdate { $script:Restarts++ }
 function Get-IdleSeconds { return $script:Idle }
 
 function New-UpdateZip([string]$ver) {
@@ -75,20 +75,11 @@ Describe '每小时自动检查' {
     }
 }
 
-Describe '新版先给一台试' {
-    function Ago([double]$hours) { return [long](([DateTime]::UtcNow - (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))).TotalSeconds - $hours * 3600) }
-    function Tick3 { Skip-Hour; $script:Idle = 9999; 1..3 | ForEach-Object { Invoke-UpdateTick $true } }
-    It '刚发布：别的电脑先不换，也不弹窗' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Tick3; $script:Restarts | Should Be 0; $script:Asked.Count | Should Be 0; $script:NewVersion | Should Be '' }
-    It '点过「这台先试新版」的：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Set-FirstPc $true; Tick3; $script:NewVersion | Should Be 'v2'; Set-FirstPc $false; Test-FirstPc | Should Be $false }
-    It '过了一天：别的电脑自己换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 25)"; Tick3; $script:NewVersion | Should Be 'v2' }
-    foreach ($t in "v2`r`nall", "v1`r`n9999999999", 'v2', '乱写的') { It "写着 $($t -replace '\s+', ' ')：所有电脑都换" { Reset-Update 'v2'; $script:Rollout = $t; Tick3; $script:NewVersion | Should Be 'v2' } }
-    It '已经在等空闲换 v2，又发了先试的 v3：不换了，重开时也要再看一遍规则' {
-        Reset-Update 'v2'; Skip-Hour; 1..2 | ForEach-Object { Invoke-UpdateTick $true }; $script:NewVersion | Should Be 'v2'
-        $script:Online = 'v3'; $script:Rollout = "v3`r`n$(Ago 1)"; Skip-Hour; 1..2 | ForEach-Object { Invoke-UpdateTick $true }; $script:NewVersion | Should Be ''; $script:Idle = 9999; Invoke-UpdateTick $true; $script:Restarts | Should Be 0
-        $script:NewVersion = 'v2'; Invoke-UpdateTick $true; $script:Restarts | Should Be 1; $script:ByHand | Should Be $false
-        Start-UpdateCheck $true; Invoke-UpdateTick $true; $script:ByHand | Should Be $true
-    }
-    It '等着的时候手动点检查更新：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Start-UpdateCheck $true; Invoke-UpdateTick $true; $script:Restarts | Should Be 1 }
+Describe '以前「这台先试新版」留下的都不管' {
+    foreach ($first in $false, $true) { It "压缩包里写着先只给一台，这台$(if ($first) { '点过' } else { '没点过' })先试：一样马上换" {
+        Reset-Update 'v2'; $script:Rollout = "v2`r`n9999999999"; if ($first) { Write-DataFile 'first_pc.txt' '1' }
+        Skip-Hour; $script:Idle = 9999; 1..3 | ForEach-Object { Invoke-UpdateTick $true }; $script:NewVersion | Should Be 'v2'; ($script:Restarts -gt 0) | Should Be $true; $script:Asked.Count | Should Be 0
+    } }
 }
 
 Describe '手动点检查更新' {

@@ -753,13 +753,12 @@ function Get-ReopenState {
 }
 
 # Closes the tool; app\start.ps1 puts the new version in place and opens it again (or the old one when that fails).
-# $asked: the person pressed 马上检查更新. Only then start.ps1 takes whatever is online; by itself it looks at the rules once more.
-function Restart-ForUpdate([bool]$asked = $false) {
+function Restart-ForUpdate {
     if ($script:Busy) { return }
     $start = Join-Path (Split-Path -Parent $PSScriptRoot) 'start.ps1'
     try {
         Save-Reopen (Get-ReopenState)
-        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}"{1}' -f $start, $(if ($asked) { ' -UpdateNow' } else { '' }))
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -UpdateNow' -f $start)
     } catch {
         Clear-Reopen; $script:NewVersion = ''
         $lblStatus.Text = '有新版，但没法自己重开。关掉程序再打开就会换上。'; $lblStatus.ForeColor = $ink
@@ -879,12 +878,6 @@ $menuPlans.Add_Click({ Start-PlanWindow })
 $menuTitle = $menu.Items.Add('更新是全自动的，不用管'); $menuTitle.Enabled = $false
 $menuCheck = $menu.Items.Add('马上检查更新')
 $menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
-$menuFirst = $menu.Items.Add('这台先试新版（别的电脑晚一天）')
-$menuFirst.Add_Click({
-    try { Set-FirstPc (-not (Test-FirstPc)) } catch { Show-Info "没存下来：$($_.Exception.Message)"; return }
-    $lblStatus.Text = $(if (Test-FirstPc) { '以后有新版，这台电脑先换上，别的电脑晚一天自己换。' } else { '这台电脑不先试新版了，晚一天自己换。' }); $lblStatus.ForeColor = $ink
-    if (Test-FirstPc) { Start-UpdateCheck $false }
-})
 [void]$menu.Items.Add('-')
 $menuUndo = $menu.Items.Add('撤回上次整理分组…')
 $menuUndo.Add_Click({ Start-SortUndo })
@@ -906,7 +899,6 @@ function Show-Menu {
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
     $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
     $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
-    $menuFirst.Checked = Test-FirstPc
     $s = Get-PluginState; $menuPlugin.Text = Get-PluginMenuText $s; $menuPlugin.Enabled = ($s.State -ne 'loaded')
     $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
 }

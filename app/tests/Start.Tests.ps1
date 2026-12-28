@@ -1,4 +1,4 @@
-﻿# 启动器换新版：先给一台试、换到一半断电、退回旧版。真的换文件，网上那份用本机的压缩包顶替，不打开程序。
+﻿# 启动器换新版：换到一半断电、退回旧版。真的换文件，网上那份用本机的压缩包顶替，不打开程序。
 $startText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\start.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($startText, [ref]$null, [ref]$null)
 foreach ($n in 'Copy-Tree', 'Read-Data', 'Write-Data', 'Restore-Interrupted', 'Restore-Backup', 'Update-Tool') {
@@ -39,9 +39,7 @@ Describe '换到一半断电' {
     It '换回旧版时又断电：再打开接着换回' { Stop-HalfWay; $script:PowerOff = 'z.ps1'; Start-Once; Test-Path $swapping | Should Be $true; $script:PowerOff = ''; $script:repoZip = 'file:///没有.zip'; Start-Once; Get-Mix $app | Should Be 'v1' }
     It '另一个窗口正在换：什么都不动' { Stop-HalfWay; Set-Online 'v3'; $h = [System.IO.File]::Open($swapping, 'Open', 'ReadWrite', 'None'); try { Start-Once } finally { $h.Dispose() }; Get-Mix $app | Should Be 'v1+v2'; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v1' }
 }
-Describe '先给一台试' {
-    It '程序自己重开时，网上刚好换成了先试的更新版：不换' { New-Install; Set-Online 'v3' "v3`r`n$now"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v1' }
-    It '先试的那台：换' { New-Install; Write-Data 'first_pc.txt' '1'; Set-Online 'v3' "v3`r`n$now"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v3' }
-    It '过了一天：换' { New-Install; Set-Online 'v3' "v3`r`n$($now - 90000)"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v3' }
-    It '人点了马上检查更新：换' { New-Install; $script:UpdateNow = $true; Set-Online 'v3' "v3`r`n$now"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v3' }
+Describe '以前「这台先试新版」留下的都不管' {
+    It '没点过的：马上换' { New-Install; Set-Online 'v3' "v3`r`n$now"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v3' }
+    It '点过的：马上换' { New-Install; Write-Data 'first_pc.txt' '1'; Set-Online 'v3' "v3`r`n$now"; Start-Once; [System.IO.File]::ReadAllText("$app/version.txt") | Should Be 'v3' }
 }

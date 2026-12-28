@@ -1,8 +1,7 @@
 ﻿# 启动器：检查 GitHub 新版本（有就更新）→ 整理安装文件夹 → 打开程序。连不上网就直接用现有版本。
 # 安装文件夹里只留：蒙泰批量排版.exe、使用说明.txt、隐藏的 app 文件夹。
 # 更新全自动，不问也不弹窗；新版打不开就换回旧版，那个版本以后不再自己装。
-# -UpdateNow：人点了「马上检查更新」；以前打不开过的版本也再试一次，也不管是不是先给别的电脑试。
-# 程序空闲时自己重开来更新，不带这个：网上可能刚好又换了一版，规则照样要看一遍。
+# -UpdateNow：程序自己要求更新后重开；以前打不开过的版本也再试一次。
 param([switch]$UpdateNow)
 $ErrorActionPreference = 'Stop'
 $app = $PSScriptRoot                         # ...\<安装文件夹>\app
@@ -80,14 +79,6 @@ function Update-Tool {
         $newVer = (Get-Content -LiteralPath $newVerFile -Raw).Trim()
         if ($newVer -eq $localVer) { return }
         if (-not $UpdateNow -and $newVer -eq (Read-Data 'bad_version.txt')) { return }
-        # A release that one PC tries first: the others wait a day (same rule as Get-HoldUntil in src\Update.ps1).
-        if (-not $UpdateNow -and -not (Test-Path -LiteralPath (Join-Path $dataDir 'first_pc.txt'))) {
-            $r = Join-Path $newApp 'rollout.txt'; $at = 0L
-            if (Test-Path -LiteralPath $r) {
-                $l = @([System.IO.File]::ReadAllLines($r) | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-                if ($l.Count -ge 2 -and $l[0] -eq $newVer -and [long]::TryParse($l[1], [ref]$at) -and [DateTime]::UtcNow -lt (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)).AddSeconds($at).AddHours(24)) { return }
-            }
-        }
 
         $backup = Join-Path $app '_backup'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
