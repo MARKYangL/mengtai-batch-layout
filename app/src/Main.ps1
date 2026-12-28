@@ -31,6 +31,7 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Split.ps1')
 . (Join-Path $PSScriptRoot 'Plans.ps1')
 . (Join-Path $PSScriptRoot 'PlansUi.ps1')
+. (Join-Path $PSScriptRoot 'Others.ps1')
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $script:Folders = @()
@@ -208,6 +209,10 @@ if ($form.Width -gt $wa.Width -or $form.Height -gt $wa.Height) {
     $form.MinimumSize = New-Object System.Drawing.Size(0, 0)
     $form.Size = New-Object System.Drawing.Size ([Math]::Min($form.Width, $wa.Width)), ([Math]::Min($form.Height, $wa.Height))
 }
+# With large letters on a small screen hardly anything was left for the column that says what was laid out before.
+$w = 0; foreach ($c in $grid.Columns) { if ($c.Name -ne 'result') { $w += $c.Width } }
+$w += [int](150 * $uiScale) + [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - $grid.Width
+if ($w -gt 0) { $grid.Columns['name'].Width = [Math]::Max([int](140 * $uiScale), $grid.Columns['name'].Width - $w) }
 # These three size themselves to their letters, so with larger letters they ran into each other.
 $x = $cardList.ClientSize.Width - [int](18 * $uiScale)
 foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l.Left = $x; $x -= [int](14 * $uiScale) }
@@ -504,14 +509,14 @@ function Set-LaidMark($row, $state, [string]$twin) {
 
 # The result of a look at the layout files. $tick: also sets the ticks nobody has touched.
 function Show-LaidMarks([bool]$tick) {
-    $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date
+    $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date; $others = Get-OtherMarks $script:Folders $scan
     $marks = @{}; foreach ($m in $scan.Marks) { $marks[$m.Folder] = $m }
     $script:Marking = $true
     try {
         foreach ($row in Get-OrderRows) {
             $f = $row.Tag; $m = $marks[$f.Path]
             if ($null -eq $m) { continue }
-            Set-LaidMark $row (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $m.Twin
+            Set-LaidMark $row (Join-OtherState (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $others[$f.Path] $now $(if ($m.Twin) { $others[$m.Twin] })) $m.Twin
             $f | Add-Member -NotePropertyName LaidMark -NotePropertyValue $m -Force
         }
     } finally { $script:Marking = $false }
@@ -601,6 +606,7 @@ function Start-Batch {
 
     Wait-LaidScan
     $lblStatus.Text = '没有开始。'; $lblStatus.ForeColor = $ink   # until the run begins
+    $otherGap = Get-OtherGap (Get-Date)   # said at the end, it is no reason to stop
     $gap = Get-LaidGap $script:LaidScan
     if ($gap -and $gap -ne $script:LaidGapSeen) {
         $ans = Show-Ask "$gap。`n排过的单可能没标全，要自己留意。`n`n照样开始吗？" 'YesNo' 'Warning' 'Button2'
@@ -748,6 +754,7 @@ function Start-Batch {
     $msg = "完成 $done / $($rows.Count) 个文件夹。" + $saveMsg
     if ($runError) { $msg += "`n出错：$runError" }
     if ($script:SentLogError) { $msg += "`n排过的记录没存上：$($script:SentLogError)" }
+    if ($otherGap) { $msg += "`n$otherGap，这批可能没跟别的机器全对过。" }
     if ($path) { $msg += "`n核对表：$path" }
     if ($reportError) { $msg += "`n核对表没存成：$reportError" }
     # The message box says it all; when all went well the window only keeps what was saved and where.
@@ -909,11 +916,15 @@ $menuFolder.Add_Click({
     if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
 })
 [void]$menu.Items.Add('-')
+$menuOther = $menu.Items.Add('看别的机器排过哪些单…')
+$menuOther.Add_Click({ Show-OtherWindow })
+[void]$menu.Items.Add('-')
 $menuTools = $menu.Items.Add('另外两个工具'); $menuTools.Enabled = $false
 $menuPlugin = $menu.Items.Add('安装打印计划插件')
 $menuPlugin.Add_Click({ $lblStatus.Text = '正在下载插件的安装文件…'; $lblStatus.ForeColor = $ink; Start-PluginInstall })
 $menuReport = $menu.Items.Add('打开统计网页（打印米数）')
 $menuReport.Add_Click({ Open-ReportPage })
+. (Join-Path $PSScriptRoot 'OthersUi.ps1')
 function Show-Menu {
     $p = $script:PrintFolder
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
@@ -928,7 +939,7 @@ $btnSettings.Add_Click({ if (-not $script:Busy) { Show-Menu } })
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $script:FolderState -in 'settled', 'found') { $say = Step-SaveTo; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $warnInk } }; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus); $say = Invoke-PluginTick; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $ink } } catch { } })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $script:FolderState -in 'settled', 'found') { $say = Step-SaveTo; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $warnInk } }; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc; try { Invoke-OtherTick } catch { } }; Invoke-UpdateTick ($free -and $form.CanFocus); $say = Invoke-PluginTick; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $ink } } catch { } })
 $form.Add_Shown({ Read-OpenDoc; Read-SaveTo; try { Restore-Reopen; Show-RolledBack } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
@@ -962,7 +973,7 @@ function Select-Rows([scriptblock]$want) {
 $lnkAll.Add_LinkClicked({ Select-Rows { param($r) $true } })
 $lnkNone.Add_LinkClicked({ Select-Rows { param($r) $false } })
 $lnkUnsent.Add_LinkClicked({
-    Select-Rows { param($r) Test-LaidTick $r.Tag.Status $r.Tag.LaidKind }
+    Select-Rows { param($r) (Test-LaidTick $r.Tag.Status $r.Tag.LaidKind) -and $r.Tag.LaidKind -ne 'other' }
 })
 $btnStart.Add_Click({
     if ($script:Busy) { return }
@@ -988,7 +999,7 @@ $grid.Add_CellDoubleClick({
     $f = $grid.Rows[$_.RowIndex].Tag
     $text = "残留图片（有同名 PSD，可以删）：`n" + ($(if ($f.Leftover.Count) { $f.Leftover -join "`n" } else { '无' })) +
             "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' })) + $(if (Test-OnlyBroken $f) { "`n看过是好的，就勾上这个文件夹再开始，会问你要不要照样排。" }) +
-            "`n`n以前排过没有：`n" + $(if ($f.LaidText) { $f.LaidText } else { '没看到排过' })
+            "`n`n以前排过没有：`n" + $(if ($f.LaidText) { $f.LaidText } else { '没看到排过' }) + $(if ($gap = Get-OtherGap (Get-Date)) { "`n（$gap）" })
     $m = $f.LaidMark
     if ($m) {
         if ($m.Files.Count) { $text += "`n出自：`n" + (@($m.Files | Select-Object -First 8) -join "`n") }
@@ -997,6 +1008,7 @@ $grid.Add_CellDoubleClick({
     Show-Info $text
 })
 
+try { Read-Share; Show-OtherLine } catch { }
 # A look that cannot be drawn must never keep the tool from opening.
 Read-Look
 if ($script:LookChoice -ne 'classic') { try { Set-Look $script:LookChoice } catch { $script:LookChoice = 'classic'; try { Set-Look 'classic' } catch { } } }
