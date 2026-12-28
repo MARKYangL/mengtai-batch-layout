@@ -20,6 +20,8 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'Update.ps1')
 . (Join-Path $PSScriptRoot 'Tools.ps1')
 . (Join-Path $PSScriptRoot 'PrintFolder.ps1')
+. (Join-Path $PSScriptRoot 'SaveTo.ps1')
+. (Join-Path $PSScriptRoot 'SaveToUi.ps1')
 . (Join-Path $PSScriptRoot 'Laid.ps1')
 . (Join-Path $PSScriptRoot 'Sort.ps1')
 . (Join-Path $PSScriptRoot 'SortUi.ps1')
@@ -163,6 +165,9 @@ $chkTpf = New-Object MtSwitch; $chkTpf.Text = '完成后存排版文件 .tpf'; $
 $chkTpf.Location = '18,62'; $chkTpf.Width = 220; $chkTpf.BackColor = $paper
 $chkPrn = New-Object MtSwitch; $chkPrn.Text = '完成后生成打印文件 .prn'; $chkPrn.Checked = $true
 $chkPrn.Location = '250,62'; $chkPrn.Width = 280; $chkPrn.BackColor = $paper
+$lblSave = New-Text '存到' $uiFont $grey; $lblSave.Location = '534,66'
+$btnSave = New-FlatButton '' $false; $btnSave.Location = '576,59'; $btnSave.Width = 390   # text and width: Set-SaveText in SaveToUi.ps1
+$cardRun.Controls.AddRange(@($lblSave, $btnSave))
 
 $progress = New-Object MtProgress
 $progress.Location = '18,106'; $progress.Width = 650; $progress.Anchor = 'Bottom,Left,Right'; $progress.Visible = $false
@@ -293,14 +298,15 @@ function Get-CheckedRows {
 }
 
 # Day folder where the layout and print files go: 当天打印文件\<month>.<day>, e.g. 12.21 or 1.5. Which 当天打印文件
-# on this PC, and which spelling of the date, is decided in PrintFolder.ps1.
-function Get-DayFolder {
+# on this PC, and which spelling of the date, is decided in PrintFolder.ps1. A folder picked by hand comes first, see SaveTo.ps1.
+function Get-DayFolder { $p = Get-SaveTo; if ($p) { return $p }; return Get-AutoDayFolder }
+function Get-AutoDayFolder {
     return Get-DayFolderIn $(if ($script:PrintFolder) { $script:PrintFolder } else { Get-DefaultPrintFolder }) (Get-Date)
 }
 
 # Check tables have a folder of their own beside the day folders: 当天打印文件\核对表\<month>.<day>.
 function Get-ReportFolder {
-    $day = Get-DayFolder
+    $day = Get-AutoDayFolder
     return Join-Path (Join-Path (Split-Path -Parent $day) '核对表') (Split-Path -Leaf $day)
 }
 
@@ -587,6 +593,9 @@ function Start-Batch {
 
     if (-not (Confirm-PrintFolder)) { $lblStatus.Text = '还没定好打印文件存到哪，所以没有开始。'; return }
 
+    $wantAny = $chkTpf.Checked -or $chkPrn.Checked; $day = ''
+    if ($wantAny) { $day = Confirm-SaveTo; if (-not $day) { $lblStatus.Text = '还没定好排版文件存到哪，所以没有开始。'; return } }
+
     Wait-LaidScan
     $lblStatus.Text = '没有开始。'; $lblStatus.ForeColor = $ink   # until the run begins
     $gap = Get-LaidGap $script:LaidScan
@@ -707,10 +716,8 @@ function Start-Batch {
     if ($script:Groups) { foreach ($r in $sentRows) { $r.Tag.Wanted = $false } }   # done; nothing new in that group gets a tick by itself
     Save-OpenDoc $sentRows
     $saveMsg = ''; $allSaved = $false
-    $wantAny = $chkTpf.Checked -or $chkPrn.Checked
     if ($wantAny -and -not $runError -and $done -eq $rows.Count) {
         try {
-            $day = Get-DayFolder
             if (-not (Test-Path -LiteralPath $day)) { New-Item -ItemType Directory -Path $day -Force | Out-Null }
             $out = Get-OutputPaths $day $txtName.Text.Trim()
             if ($chkTpf.Checked) {
@@ -730,7 +737,7 @@ function Start-Batch {
         } catch { $saveMsg += "`n自动存文件出错：$($_.Exception.Message)`n剩下的请在蒙泰里手动完成。" }
     } elseif ($wantAny) {
         $saveMsg = "`n没有全部完成，所以没有自动存文件。"
-        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$(Get-RowsName @() $true)】。" }
+        if ($sentRows.Count -eq $rows.Count) { $saveMsg += "`n图都已经发送进蒙泰的文档了，只差存文件：在蒙泰里自己存，名字可以用【$(Get-RowsName @() $true)】，存到 $day" }
         elseif ($sentRows.Count -gt 0) { $saveMsg += "`n已经发送的 $($sentRows.Count) 个在蒙泰的文档里，还没存。接着排：清空排版列表，别关文档，再点【开始排版】，问到文档时选【是】。" }
     }
     $path = $null; $reportError = $null
@@ -825,7 +832,8 @@ function Show-RolledBack {
 
 # ---------- which 当天打印文件 (looked for in PrintFolder.ps1) ----------
 function Show-PrintFolder([bool]$new) {
-    if ($new) { $lblStatus.Text = "打印文件会存到：$($script:PrintFolder)"; $lblStatus.ForeColor = $ink }
+    if ($new) { $lblStatus.Text = "打印文件会存到：$(Get-DayFolder)"; $lblStatus.ForeColor = $ink }
+    Show-SaveTo
     if ($script:GroupDir) { Request-LaidScan; Update-Summary }
     if ($txtName.Text -eq $script:LastSuggested) { Update-SuggestedName }   # the number depends on what is in the folder
 }
@@ -839,13 +847,7 @@ function Wait-ForFolder {
     } finally { $form.Enabled = $true }
 }
 
-function Select-FolderByHand([string]$start) {
-    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = '选择「当天打印文件」文件夹（里面是 12.25、12.26 这样的日期文件夹）'
-    if ($start) { $dlg.SelectedPath = $start }
-    if ($dlg.ShowDialog($form) -ne 'OK') { return '' }
-    return Get-PickedFolder $dlg.SelectedPath
-}
+function Select-FolderByHand([string]$start) { return Show-FolderPicker 'base' $(if ($start) { $start } else { [Environment]::GetFolderPath('Desktop') }) }
 
 # Asks which folder to use. Returns its path, or '' when the window is closed without a choice.
 function Show-FolderChoice($items, [string]$gone) {
@@ -898,7 +900,7 @@ $menuUndo = $menu.Items.Add('撤回上次整理分组…')
 $menuUndo.Add_Click({ Start-SortUndo })
 [void]$menu.Items.Add('-')
 $menuWhere = $menu.Items.Add(''); $menuWhere.Enabled = $false
-$menuFolder = $menu.Items.Add('换一个打印文件夹…')
+$menuFolder = $menu.Items.Add('换掉每天的打印文件夹…')
 $menuFolder.Add_Click({
     $p = Select-FolderByHand $script:PrintFolder
     if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
@@ -912,7 +914,7 @@ $menuReport.Add_Click({ Open-ReportPage })
 function Show-Menu {
     $p = $script:PrintFolder
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
-    $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
+    $menuWhere.Text = $(if ($p) { "每天的打印文件夹 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
     Update-LookMenu
     $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
     $s = Get-PluginState; $menuPlugin.Text = Get-PluginMenuText $s; $menuPlugin.Enabled = ($s.State -ne 'loaded')
@@ -923,8 +925,8 @@ $btnSettings.Add_Click({ if (-not $script:Busy) { Show-Menu } })
 # CanFocus is false while a message or folder window of ours is open.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
-$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus); $say = Invoke-PluginTick; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $ink } } catch { } })
-$form.Add_Shown({ Read-OpenDoc; try { Restore-Reopen; Show-RolledBack } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
+$timer.Add_Tick({ try { $free = (-not $script:Busy) -and $form.CanFocus; Invoke-FolderTick $free; if ($free -and $script:FolderState -in 'settled', 'found') { $say = Step-SaveTo; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $warnInk } }; if ($free -and $form.CanFocus) { Invoke-LaidTick; Test-OpenDoc }; Invoke-UpdateTick ($free -and $form.CanFocus); $say = Invoke-PluginTick; if ($say) { $lblStatus.Text = $say; $lblStatus.ForeColor = $ink } } catch { } })
+$form.Add_Shown({ Read-OpenDoc; Read-SaveTo; try { Restore-Reopen; Show-RolledBack } catch { }; try { Start-PrintFolder } catch { }; $timer.Start() })
 $form.Add_FormClosed({ $timer.Stop() })
 
 # ---------- events ----------
@@ -935,6 +937,9 @@ $btnPick.Add_Click({
     if ($dlg.ShowDialog($form) -eq 'OK') { Import-GroupFolder $dlg.SelectedPath }
 })
 $btnSort.Add_Click({ Start-SortWindow })
+$btnSave.Add_Click({ Start-SavePick })
+$form.Add_Resize({ Set-SaveText })
+if ($readout) { $readout.Add_VisibleChanged({ Set-SaveText }) }   # the large number of the other looks takes some of its room
 $btnRefresh.Add_Click({ if ($script:GroupDir) { Import-GroupFolder $script:GroupDir $true } })
 $btnEmptyPick.Add_Click({ $btnPick.PerformClick() })
 $btnCopy.Add_LinkClicked({ if ($txtName.Text) { [System.Windows.Forms.Clipboard]::SetText($txtName.Text) } })
@@ -958,6 +963,7 @@ $lnkUnsent.Add_LinkClicked({
 })
 $btnStart.Add_Click({
     if ($script:Busy) { return }
+    $say = Step-SaveTo; if ($say) { Show-Info "$say`n`n没问题就再点一次「开始排版」。"; return }   # the PC was asleep over midnight
     $script:PixelMode = [MtWin]::EnterRealPixels()
     $script:Busy = $true   # no update until everything is saved
     [MtLook]::Hold = $true   # nothing moves while the program works

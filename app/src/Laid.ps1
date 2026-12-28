@@ -40,6 +40,7 @@ public class MtMark {
 public class MtLaid {
     public Task Done;
     public string Base = "";
+    public static string[] Extra = new string[0];   // folders picked by hand for a day, see SaveTo.ps1; only the files right in them
     public bool Complete;                  // every layout file could be looked at in time
     public int FileCount;
     public string[] Unreadable = new string[0];
@@ -80,8 +81,9 @@ public class MtLaid {
     // False when a folder could not be opened.
     bool Collect(DateTime since) {
         if (Base == "") return true;
-        if (!Directory.Exists(Base)) return true;   // nothing saved yet
-        return Walk(new DirectoryInfo(Base), 4, since);
+        bool ok = !Directory.Exists(Base) || Walk(new DirectoryInfo(Base), 4, since);   // not there: nothing saved yet
+        foreach (var e in Extra) { if (stop) return false; if (Directory.Exists(e) && !Walk(new DirectoryInfo(e), 0, since)) ok = false; }
+        return ok;
     }
 
     // Newest folders first, so that running out of time costs the oldest ones.
@@ -109,7 +111,11 @@ public class MtLaid {
                 else lock (cache) cache[f.FullName] = t;
             } catch { t = null; }
         }
-        lock (gate) { if (stop) return; if (t != null) files.Add(t); else bad.Add(f.FullName); }
+        lock (gate) {
+            if (stop) return;
+            if (t == null) { if (!bad.Contains(f.FullName)) bad.Add(f.FullName); }
+            else if (!files.Exists(x => string.Equals(x.Path, t.Path, StringComparison.OrdinalIgnoreCase))) files.Add(t);   // a picked folder can lie inside the base
+        }
     }
 
     // Mengtai may have the file open.
