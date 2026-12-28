@@ -36,6 +36,7 @@ function Get-GofoFolders([string]$groupDir) {
             PsdCount   = $psd.Count
             Leftover   = [string[]]$leftover.ToArray()
             MissingPsd = [string[]]$missing.ToArray()
+            BrokenPsd  = [string[]]@()   # names, see Set-BrokenPsd
             Status     = $status
             LaidKind   = 'none'   # already laid out? see Laid.ps1
             LaidText   = ''
@@ -316,9 +317,21 @@ function Set-BrokenPsd($folders) {
         $good = @(); $out = @(); foreach ($p in $f.PsdFiles) { if ($bad[$at++]) { $out += (Split-Path -Leaf $p) } else { $good += $p } }
         if (-not $out.Count) { continue }
         $stems = @($out | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-        $f.PsdFiles = [string[]]$good; $f.PsdCount = $good.Count
+        $f.PsdFiles = [string[]]$good; $f.PsdCount = $good.Count; $f.BrokenPsd = [string[]]$out
         $f.Leftover = [string[]]@($f.Leftover | Where-Object { $stems -notcontains [IO.Path]::GetFileNameWithoutExtension($_) })
         $f.MissingPsd = [string[]]@(@($f.MissingPsd) + @($out | ForEach-Object { "$_（没存完，是坏的，要重新转）" }))
         if ($f.Status -ne 'nonumber') { $f.Status = 'error' }
     }
+}
+# The check may be wrong about a file, so the person can lay such a folder out all the same, unless pictures are really missing.
+function Test-OnlyBroken($f) { return ($f.BrokenPsd -and @($f.BrokenPsd).Count -eq @($f.MissingPsd).Count) }
+function Get-BrokenLines($folders) {
+    $folders = @($folders)
+    $t = @($folders | Select-Object -First 12 | ForEach-Object { "$(Get-OrderTitle $_)`n    $(@($_.BrokenPsd | Select-Object -First 20) -join '、')$(if ($_.BrokenPsd.Count -gt 20) { " 等 $($_.BrokenPsd.Count) 张（双击那一行看全部）" })" }) -join "`n"
+    if ($folders.Count -gt 12) { $t += "`n…共 $($folders.Count) 个" }
+    return $t
+}
+function Use-BrokenPsd($f) {
+    $f.PsdFiles = [string[]]@(@($f.PsdFiles) + @($f.BrokenPsd | ForEach-Object { [IO.Path]::Combine($f.Path, $_) }) | Where-Object { $_ } | Sort-Object { Split-Path -Leaf $_ } -Unique); $f.PsdCount = $f.PsdFiles.Count
+    $f.MissingPsd = [string[]]@($f.BrokenPsd | ForEach-Object { "$_（像没存完，你选了照样排）" })
 }

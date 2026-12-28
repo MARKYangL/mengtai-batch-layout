@@ -550,7 +550,7 @@ function Start-Batch {
     # A name typed by hand stays; the person is told when folders are left out.
     $typed = ($txtName.Text -ne $script:LastSuggested)
     $typedNote = $(if ($typed) { "`n`n文档名是自己填的【$($txtName.Text)】，不会跟着改。" } else { '' })
-    $bad = @($rows | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' })
+    $bad = @($rows | Where-Object { ($_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty') -and -not (Test-OnlyBroken $_.Tag) })
     if ($bad.Count -gt 0) {
         $names = ($bad | ForEach-Object { Get-OrderTitle $_.Tag }) -join "`n"
         $ans = Show-Ask "这些文件夹缺 PSD 或没有 PSD：`n$names`n`n点【是】跳过它们继续，点【否】取消。$typedNote" 'YesNo'
@@ -559,6 +559,18 @@ function Start-Batch {
         $rows = @(Get-CheckedRows)
         if (-not $typed) { Update-SuggestedName }
         if ($rows.Count -eq 0) { return }
+    }
+
+    $odd = @($rows | Where-Object { Test-OnlyBroken $_.Tag })
+    if ($odd.Count -gt 0) {
+        $ans = Show-Ask "这 $($odd.Count) 个文件夹里，这几张 PSD 像是没存完（空的，或者少一截）：`n`n$(Get-BrokenLines @($odd | ForEach-Object { $_.Tag }))`n`n先在 Photoshop 里打开看一眼，是好的才照样排。`n`n【是】照样排，这几张也放进去；`n【否】跳过这些文件夹，只排别的；`n【取消】先不开始。$typedNote" 'YesNoCancel' 'Warning' 'Button2'
+        if ($ans -eq 'No') {
+            Clear-Ticks $odd
+            $rows = @(Get-CheckedRows)
+            if (-not $typed) { Update-SuggestedName }
+            Update-Summary
+            if ($rows.Count -eq 0) { return }
+        } elseif ($ans -ne 'Yes') { return }
     }
 
     if (-not (Confirm-PrintFolder)) { $lblStatus.Text = '还没定好打印文件存到哪，所以没有开始。'; return }
@@ -631,7 +643,7 @@ function Start-Batch {
     Start-Sleep -Milliseconds 500   # until the window has moved out of the picture
     $done = 0
     $runError = $null; $script:SentLogError = $null
-    foreach ($row in $rows) { $row.Tag | Add-Member -NotePropertyName SentNow -NotePropertyValue $false -Force }
+    foreach ($row in $rows) { $row.Tag | Add-Member -NotePropertyName SentNow -NotePropertyValue $false -Force; if (Test-OnlyBroken $row.Tag) { Use-BrokenPsd $row.Tag } }   # said yes to above
     $idx = 0
     Set-Progress 0 $rows.Count ''
     try {
@@ -957,7 +969,7 @@ $grid.Add_CellDoubleClick({
     if ($_.RowIndex -lt 0 -or $grid.Rows[$_.RowIndex].Tag.IsGroup) { return }
     $f = $grid.Rows[$_.RowIndex].Tag
     $text = "残留图片（有同名 PSD，可以删）：`n" + ($(if ($f.Leftover.Count) { $f.Leftover -join "`n" } else { '无' })) +
-            "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' })) +
+            "`n`n缺 PSD 的图片：`n" + ($(if ($f.MissingPsd.Count) { $f.MissingPsd -join "`n" } else { '无' })) + $(if (Test-OnlyBroken $f) { "`n看过是好的，就勾上这个文件夹再开始，会问你要不要照样排。" }) +
             "`n`n以前排过没有：`n" + $(if ($f.LaidText) { $f.LaidText } else { '没看到排过' })
     $m = $f.LaidMark
     if ($m) {

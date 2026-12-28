@@ -177,6 +177,37 @@ Describe '整批：开始前对照已经排过的' {
     }
 }
 
+Describe '整批：像没存完的 PSD，自己点了才照样排' {
+    $one = '放 发送 记录1 清空'; $two = '放 发送 记录2 清空'; $save = '存tpf 出prn'
+    function Set-Odd([int]$n, [string[]]$broken, [string[]]$missing) {
+        $f = $script:Folders[$n - 1]; $f.Status = 'error'; $f.PsdCount = 2; $f.PsdFiles = [string[]]@("C:/x/$n/a.psd", "C:/x/$n/c.psd")
+        $f | Add-Member -NotePropertyName BrokenPsd -NotePropertyValue $broken; $f.MissingPsd = [string[]]@($missing + @($broken | ForEach-Object { "$_（没存完，是坏的，要重新转）" }))
+    }
+    $odd1 = { Set-Odd 1 @('b.psd', 'd.psd') @() }
+    It '选照样排：先写明是哪几张，再连这几张一起排，数量也算进去' {
+        Start-TestBatch @{} @('Yes') 2 @{} '' $odd1 | Should Be "$one $two $save"
+        ($script:Asked[0] -like '*GOFO-1*b.psd、d.psd*照样排*') | Should Be $true; ($script:Asked[0] -like '*GOFO-2*') | Should Be $false
+        $f = $script:Folders[0]; "$($f.PsdCount) $($f.MtImages) $(@($f.PsdFiles | ForEach-Object { Split-Path -Leaf $_ }) -join ',')" | Should Be '4 4 a.psd,b.psd,c.psd,d.psd'
+    }
+    It '选跳过：和以前一样只排别的' { Start-TestBatch @{} @('No') 2 @{} '' $odd1 | Should Be "$two $save"; $script:grid.Rows[0].Cells['pick'].Value | Should Be $false; $script:Folders[0].PsdCount | Should Be 2 }
+    It '不会自己勾上' { foreach ($k in 'none', 'part') { Test-LaidTick 'error' $k | Should Be $false } }
+    It '选取消：不开始，勾还在' { Start-TestBatch @{} @('Cancel') 2 @{} '' $odd1 | Should Be ''; $script:grid.Rows[0].Cells['pick'].Value | Should Be $true; $script:Folders[0].PsdCount | Should Be 2 }
+    It '只勾了它又跳过：不开始' { Start-TestBatch @{} @('No') 1 @{} '' $odd1 | Should Be '' }
+    It '里面还真的缺图：做法不变，只能跳过' {
+        Start-TestBatch @{} @('Yes') 2 @{} '' { Set-Odd 1 @('b.psd') @('e.png') } | Should Be "$two $save"
+        ($script:Asked[0] -like '*缺 PSD 或没有 PSD*GOFO-1*跳过*') | Should Be $true; ($script:Asked[0] -like '*照样*') | Should Be $false
+    }
+    It '一个真的缺、一个像没存完：分开问' {
+        Start-TestBatch @{} @('Yes', 'Yes') 3 @{} '' { Set-Odd 1 @() @('e.png'); Set-Odd 2 @('b.psd') @() } | Should Be "$two 放 发送 记录3 清空 $save"
+        $script:Asked.Count | Should Be 3
+    }
+    It '停住后再开始：会再问，不会放重' {
+        Start-TestBatch @{ drop = @($true) } @('Yes', 'Cancel') 1 @{} '' $odd1 | Should Be ''
+        $script:Answers = @('Yes'); $script:Asked = @(); $script:Did = @(); Start-Batch
+        $script:Did -join ' ' | Should Be "$one $save"; $script:Folders[0].PsdCount | Should Be 4; ($script:Asked[0] -like '*b.psd、d.psd*') | Should Be $true
+    }
+}
+
 Describe '接着排时文档名包括已经在文档里的' {
     $rows = @(@{ Tag = @{ Number = 18 } }, @{ Tag = @{ Number = 28 } })
     BeforeEach { $script:GroupDir = 'C:/x/八组'; $script:OpenDoc = $null; $script:Doc = 'untitled.tpf'; Save-OpenDoc $rows }

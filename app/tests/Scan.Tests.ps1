@@ -205,6 +205,13 @@ Describe 'Set-BrokenPsd' {
         $r = @(Get-GofoFolders $g); Set-BrokenPsd $r
         "$($r[0].PsdCount) $($r[0].Status) $($r[0].MissingPsd -join ',') $($r[0].Leftover -join ',')" | Should Be '2 error 2.psd（没存完，是坏的，要重新转） 3.png'
         [MtPsd]::Broken([string[]]@((Join-Path $d '9.psd')))[0] | Should Be $false
+        [bool](Test-OnlyBroken $r[0]) | Should Be $true
+        foreach ($i in 1, 2) { Use-BrokenPsd $r[0] }           # the second time changes nothing
+        "$($r[0].PsdCount) $(@($r[0].PsdFiles | ForEach-Object { Split-Path -Leaf $_ }) -join ',')" | Should Be '3 1.psd,2.psd,3.psd'
+        [IO.File]::WriteAllText((Join-Path $d '4.png'), 'x'); $r = @(Get-GofoFolders $g); Set-BrokenPsd $r
+        [bool](Test-OnlyBroken $r[0]) | Should Be $false       # 4 really has no PSD
+        Remove-Item (Join-Path $d '4.png'), (Join-Path $d '2.psd'), (Join-Path $d '2.png'); $r = @(Get-GofoFolders $g); Set-BrokenPsd $r
+        "$($r[0].Status) $([bool](Test-OnlyBroken $r[0]))" | Should Be 'warn False'
         Set-BrokenPsd @()
     }
 }
