@@ -678,7 +678,7 @@ function Start-Batch {
     $idx = 0
     Set-Progress 0 $rows.Count ''
     try {
-        foreach ($row in $rows) {
+        foreach ($row in Get-LayRows $rows) {
             $idx++
             Set-Progress ($idx - 1) $rows.Count ("第 $idx / $($rows.Count) 个：$(Get-OrderTitle $row.Tag)")
             $step = 0

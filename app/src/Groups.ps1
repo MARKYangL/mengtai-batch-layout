@@ -128,6 +128,15 @@ function Get-GroupState($rows) {
     return $s
 }
 
+# ---------- the order of a run ----------
+# The rows in the order they go into Mengtai: by number, whatever group they belong to (八组 8, 九组 9, 十组 10, 八组 18),
+# small ones first, so that no group waits for its pictures until another one is done. The same number: as in the list.
+function Get-LayRows($rows) {
+    $i = 0
+    $all = @(foreach ($r in $rows) { $i++; [PSCustomObject]@{ Row = $r; At = $i; Number = $(if ($null -eq $r.Tag.Number) { [int]::MaxValue } else { [int]$r.Tag.Number }) } })
+    return @($all | Sort-Object Number, At | ForEach-Object { $_.Row })
+}
+
 # ---------- names ----------
 # The group an order counts for in a name: what its own name says, else the name of the folder it lies in.
 function Get-SaidGroup($f) {
