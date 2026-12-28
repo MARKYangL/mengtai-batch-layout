@@ -6,7 +6,7 @@ $groupPaper = [MtUi]::GroupRow
 
 function Add-GroupRow($g) {
     $i = $grid.Rows.Add($false, '', $g.Label, '', '', '', '', '')
-    $row = $grid.Rows[$i]; $row.Tag = $g
+    $row = $grid.Rows[$i]; $row.Tag = $g; $row.Cells['name'].Tag = $g.Label
     $row.Cells['pick'].ReadOnly = $true   # ticked by Invoke-GroupClick, not by the box itself
     $row.DefaultCellStyle.BackColor = $groupPaper
     $row.Cells['name'].Style.Font = $boldFont; foreach ($c in 'psd', 'left', 'miss') { $row.Cells[$c].Style.Font = $countFont }

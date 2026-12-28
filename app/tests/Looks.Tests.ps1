@@ -1,4 +1,4 @@
-﻿# 外观：三套都画得出来，字看得清，红和橙还认得出，选了记得住，没有会动的东西。要 Windows 窗口（WinForms）才能跑。
+﻿# 外观：四套都画得出来，字看得清，红和橙还认得出，选了记得住，没有会动的东西。要 Windows 窗口（WinForms）才能跑。
 . (Join-Path $PSScriptRoot '..\src\Update.ps1')
 . (Join-Path $PSScriptRoot '..\src\Looks.ps1')
 . (Join-Path $PSScriptRoot '..\src\UiKit.ps1')
@@ -9,19 +9,18 @@ function Get-Contrast($a, $b) { $x = Get-Lum $a; $y = Get-Lum $b; return ([Math]
 $looks = @([MtSkin]::All | Where-Object { $_.Id -ne 'classic' })
 
 Describe '外观的颜色' {
-    It '有原来的样子和三套新的' { ([MtSkin]::All | ForEach-Object { $_.Name }) -join ' ' | Should Be '原来的样子 浅色 深色 工单' }
+    It '有原来的样子和四套新的' { ([MtSkin]::All | ForEach-Object { $_.Name }) -join ' ' | Should Be '原来的样子 航显屏 账本 机台面板 轨道' }
     It '不认识的名字当作原来的样子' { [MtSkin]::Find('以后才有的').Id | Should Be 'classic' }
-    It '换掉的三套都变成深色' { (('cockpit', 'aurora', 'molten' | ForEach-Object { [MtSkin]::Find($_).Id }) -join ' ') | Should Be 'dark dark dark' }
+    It '换掉的三套都变成航显屏' { (('cockpit', 'aurora', 'molten' | ForEach-Object { [MtSkin]::Find($_).Id }) -join ' ') | Should Be 'board board board' }
     foreach ($s in $looks) {
         It "$($s.Name)：每种字在每种底上都看得清" {
-            $low = foreach ($bg in 'Card', 'Card2', 'RowAlt', 'GroupRow', 'Bg', 'Lo') { foreach ($fg in 'Text', 'Secondary', 'Accent', 'Orange', 'Red', 'Green') { $r = Get-Contrast $s.$fg $s.$bg; if ($r -lt 4.5) { "$fg/$bg $([Math]::Round($r, 1))" } } }
-            foreach ($fg in 'Text', 'Secondary', 'Orange', 'Red') { $r = Get-Contrast $s.$fg $s.Selected; if ($r -lt 4.5) { $low += "$fg/Selected $([Math]::Round($r, 1))" } }
-            foreach ($bg in 'Bg', 'Card', 'Card2') { if ((Get-Contrast $s.Box $s.$bg) -lt 3) { $low += "Box/$bg" } }
-            if ((Get-Contrast $s.OnAccent $s.Accent) -lt 4.5) { $low += 'OnAccent/Accent' }; if ((Get-Contrast $s.Text $s.Btn) -lt 4.5 -or (Get-Contrast $s.Text $s.On) -lt 4.5) { $low += 'Btn' }
+            $low = @(foreach ($bg in 'Card', 'Card2', 'RowAlt', 'GroupRow', 'Bg', 'Lo', 'Panel', 'Zebra', 'Selected') { foreach ($fg in 'Text', 'Secondary', 'Accent', 'Orange', 'Red', 'Green') { $r = Get-Contrast $s.$fg $s.$bg; if ($r -lt 4.5) { "$fg/$bg $([Math]::Round($r, 1))" } } })
+            foreach ($bg in 'Bg', 'Card', 'Card2', 'Panel', 'Zebra') { if ((Get-Contrast $s.Box $s.$bg) -lt 3) { $low += "Box/$bg" } }
+            foreach ($p in @('OnAccent', 'Accent'), @('OnSolid', 'Solid'), @('OnTick', 'Tick'), @('Text', 'Btn'), @('Text', 'BtnHover')) { if ((Get-Contrast $s.($p[0]) $s.($p[1])) -lt 4.5) { $low += $p -join '/' } }
             ($low -join ', ') | Should Be ''
         }
         It "$($s.Name)：红、橙、强调色分得开" {
-            foreach ($p in @('Red', 'Orange'), @('Red', 'Accent'), @('Orange', 'Text')) { $a = $s.($p[0]); $b = $s.($p[1]); ([Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B)) -gt 80 | Should Be $true }
+            foreach ($p in @('Red', 'Orange'), @('Red', 'Accent'), @('Orange', 'Secondary')) { $a = $s.($p[0]); $b = $s.($p[1]); ([Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B)) -gt 80 | Should Be $true }
         }
         It "$($s.Name)：换颜色时每种颜色都有自己的一个，不会并到一起" { @($s.Roles() | ForEach-Object { $_.ToArgb() } | Select-Object -Unique).Count | Should Be $s.Roles().Count }
     }
@@ -30,16 +29,22 @@ Describe '外观的颜色' {
 Describe '画出来的样子' {
     foreach ($s in $looks) {
         [MtLook]::Use($s.Id)
-        It "$($s.Name)：顶上那条是一整片底色，名字、地方、版本都写得上" {
-            $c = New-Object MtStrip; $c.Font = $boldFont; $c.Small = $boldFont; $c.Text = '提前打印12.29'; $c.Place = 'C:\Downloads'; $c.Version = '2026'; $k = [Math]::Max(1, $boldFont.Height / 16.0); $c.TextRight = [int](560 * $k); $w = [int](1024 * $k); $h = [int](92 * $k); $c.Size = New-Object System.Drawing.Size $w, $h
-            $b = New-Object System.Drawing.Bitmap $w, $h; $c.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $w, $h))
-            foreach ($p in @(2, 2), @(600, 40), @(1020, 88), @(800, 6)) { $b.GetPixel([int]($p[0] * $k), [int]($p[1] * $k)).ToArgb() | Should Be $s.Bg.ToArgb() }
-            foreach ($r in @(26, 14, 200, 50), @(26, 52, 200, 70), @(850, 57, 998, 75)) { $n = 0; for ($x = [int]($r[0] * $k); $x -lt $r[2] * $k; $x++) { for ($y = [int]($r[1] * $k); $y -lt $r[3] * $k; $y++) { if ($b.GetPixel($x, $y).ToArgb() -ne $s.Bg.ToArgb()) { $n++ } } }; "$($r[0]) $($r[1]): $n" | Should Match ': [2-9]\d{1,}$|: \d{3,}$' }
-            $c.Dispose(); $b.Dispose()
+        It "$($s.Name)：顶上写得上名字、地方、版本和要排的张数，窄窗口、矮窗口、一张都没勾也不出错" {
+            foreach ($k in 1, 1.5) { foreach ($w in 1024, 690) { foreach ($flat in $false, $true) { foreach ($n in 0, 19, 1240) {
+                [MtLook]::Scale = $k; $c = New-Object MtStrip; $c.Font = $boldFont; $c.Small = $boldFont; $c.Text = '提前打印12.29'; $c.Place = 'C:\Downloads'; $c.Version = '2026'; $c.Tight = $flat; $c.TextRight = [int](($w - 420) * $k); $c.LineRight = $c.TextRight
+                if ($n) { $c.Pieces = [MtPiece[]]@(foreach ($i in 1..3) { $p = New-Object MtPiece; $p.Label = "九组 $i"; $p.Group = '九组'; $p.Count = $n / 3; $p }) }; $c.Value = $n; $h = [int]($s.Head * $k); $W2 = [int]($w * $k)
+                $c.Size = New-Object System.Drawing.Size $W2, $h; $b = New-Object System.Drawing.Bitmap $W2, $h; $c.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $W2, $h))
+                $seen = @{}; for ($x = [int](26 * $k); $x -lt 160 * $k; $x++) { for ($y = 2; $y -lt $h - 2; $y += 2) { $seen[$b.GetPixel($x, $y).ToArgb()] = 1 } }; $seen.Count -gt 3 | Should Be $true
+                $c.Dispose(); $b.Dispose() } } } }
+            [MtLook]::Scale = 1
         }
-        It "$($s.Name)：菜单里的小图是它自己的底色和按钮" {
-            $b = $s.Sample(28, 18); "$($b.Width)x$($b.Height)" | Should Be '28x18'; $b.GetPixel(6, 10).ToArgb() | Should Be $s.Bg.ToArgb()
-            $b.GetPixel(20, 11).ToArgb() | Should Be $(if ($s.Dark) { $s.Text } else { $s.Accent }).ToArgb(); $b.Dispose()
+        It "$($s.Name)：菜单里的小图是它自己的底色和主按钮" {
+            $b = $s.Sample(42, 27); "$($b.Width)x$($b.Height)" | Should Be '42x27'; $seen = @{}; for ($x = 1; $x -lt 41; $x++) { for ($y = 1; $y -lt 26; $y++) { $seen[$b.GetPixel($x, $y).ToArgb()] = 1 } }
+            $seen.ContainsKey($s.Bg.ToArgb()) | Should Be $true; $seen.ContainsKey($s.Solid.ToArgb()) | Should Be $true; $b.Dispose()
+        }
+        It "$($s.Name)：旁边的大数字画得上，一张都没有、四位数也画得上" {
+            foreach ($n in 0, 7, 1240) { $c = New-Object MtReadout; $c.Font = $boldFont; $c.Small = $boldFont; if ($n) { $p = New-Object MtPiece; $p.Group = '九组'; $p.Count = $n; $c.Pieces = [MtPiece[]]@($p) }; $c.Value = $n; $c.Size = New-Object System.Drawing.Size 228, 106; $b = New-Object System.Drawing.Bitmap 228, 106
+                $c.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, 228, 106)); $m = 0; for ($x = 40; $x -lt 200; $x++) { for ($y = 10; $y -lt 100; $y += 2) { if ($b.GetPixel($x, $y).ToArgb() -ne $s.Panel.ToArgb()) { $m++ } } }; $m -gt 60 | Should Be $true; $c.Dispose(); $b.Dispose() }
         }
         It "$($s.Name)：按钮、开关、勾、进度条、数字画得出来，开和关不一样" {
             $f = New-Object System.Windows.Forms.Form; $f.ClientSize = New-Object System.Drawing.Size 400, 300; $f.Font = $boldFont; $made = @()
@@ -59,12 +64,20 @@ Describe '画出来的样子' {
     }
 }
 
+Describe '组的颜色' {
+    $names = '一组', '二组', '三组', '四组', '五组', '六组', '七组', '八组', '九组', '十组', '大组', '小组', '红组', '白组', '黑组', '蓝组', '绿组', '黄组'
+    It '十八个常见的组，颜色都不一样' { @($names | ForEach-Object { [MtLook]::GroupColor($_).ToArgb() } | Select-Object -Unique).Count | Should Be 18 }
+    It '同一个组永远同一个颜色，红组多件也是红组的颜色' { [MtLook]::GroupColor('红组多件').ToArgb() | Should Be ([MtLook]::GroupColor('红组').ToArgb()); [MtLook]::GroupColor('加急').ToArgb() | Should Be ([MtLook]::GroupColor(' 加急').ToArgb()) }
+    It '和统计网页是同一张表' { '{0:X6} {1:X6} {2:X6}' -f ([MtLook]::GroupColor('九组').ToArgb() -band 0xFFFFFF), ([MtLook]::GroupColor('红组').ToArgb() -band 0xFFFFFF), ([MtLook]::GroupColor('加急').ToArgb() -band 0xFFFFFF) | Should Be '98A4F0 EC7063 C3B6F2' }
+    It '黑字写在每个组的颜色上都看得清' { foreach ($n in $names + '甲', '乙', '丙', '加急', '') { (Get-Contrast ([System.Drawing.Color]::FromArgb(26, 26, 26)) ([MtLook]::GroupColor($n))) -ge 5.5 | Should Be $true } }
+}
+
 Describe '记住选了哪套' {
     $script:DataDir = Join-Path $TestDrive 'data'
     It '第一次用：原来的样子' { Read-Look; $script:LookChoice | Should Be 'classic' }
-    It '存了再读还是那套' { $script:LookChoice = 'ticket'; Save-Look; $script:LookChoice = 'classic'; Read-Look; $script:LookChoice | Should Be 'ticket' }
-    It '更新以前存的：换掉的三套读成深色，旧的「动态」不碍事' {
-        foreach ($o in 'cockpit', 'aurora', 'molten') { $script:LookChoice = 'classic'; Write-DataFile 'look.json' "{`"look`":`"$o`",`"motion`":false}"; Read-Look; $script:LookChoice | Should Be 'dark' }
+    It '存了再读还是那套' { $script:LookChoice = 'tracks'; Save-Look; $script:LookChoice = 'classic'; Read-Look; $script:LookChoice | Should Be 'tracks' }
+    It '更新以前存的：换掉的三套读成航显屏，旧的「动态」不碍事' {
+        foreach ($o in 'cockpit', 'aurora', 'molten') { $script:LookChoice = 'classic'; Write-DataFile 'look.json' "{`"look`":`"$o`",`"motion`":false}"; Read-Look; $script:LookChoice | Should Be 'board' }
     }
     It '文件坏了、写着不认识的：原来的样子，不报错' {
         $script:LookChoice = 'classic'; Write-DataFile 'look.json' '{坏的'; Read-Look; $script:LookChoice | Should Be 'classic'
@@ -76,7 +89,7 @@ Describe '不影响排版' {
     It '运行中那个小窗里没有像蒙泰「加号」「红叉」的色块' {
         . (Join-Path $PSScriptRoot '..\src\Locate.ps1')
         foreach ($s in $looks) {
-            [MtLook]::Use($s.Id); $bmp = New-Object System.Drawing.Bitmap 440, 104; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear($s.Bg)
+            [MtLook]::Use($s.Id); $bmp = New-Object System.Drawing.Bitmap 440, 104; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear($s.Card)
             $p = New-Object MtProgress; $p.Size = New-Object System.Drawing.Size 408, 14; $p.Value = 0.5; $p.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle 16, 42, 408, 14)); $g.Dispose()
             Find-LayoutToolbar $bmp | Should Be $null
         }

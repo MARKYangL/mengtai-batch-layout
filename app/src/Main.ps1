@@ -100,9 +100,9 @@ $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPi
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
 $btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
 $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
-# With another look this strip draws the name, the place and the version itself.
+# With another look this strip draws the name, the place and the version itself, and what is ticked.
 $strip = New-Object MtStrip; $strip.Visible = $false; $strip.Location = '0,0'; $strip.Size = New-Object System.Drawing.Size(1024, 92); $strip.Anchor = 'Top,Left,Right'
-$strip.Font = $titleFont; $strip.Small = $smallFont; $strip.Version = $version; $strip.Text = $lblDir.Text; $strip.TextRight = 596
+$strip.Font = $titleFont; $strip.Small = $smallFont; $strip.Version = $version; $strip.Text = $lblDir.Text
 $lblDir.Add_TextChanged({ $strip.Text = $lblDir.Text; $strip.Invalidate() }); $txtDir.Add_TextChanged({ $strip.Place = $txtDir.Text; $strip.Invalidate() })
 
 # List card
@@ -220,7 +220,7 @@ foreach ($l in $lnkUnsent, $lnkNone, $lnkAll) { $x -= $l.PreferredSize.Width; $l
 $script:StatusRoom = 0   # how much the bottom card has grown for a long text
 $lblStatus.UseMnemonic = $false
 $lblStatus.Add_TextChanged({ Set-StatusRoom })
-$form.Add_Resize({ Set-StatusRoom; $strip.TextRight = $btnSort.Left - 14; Show-Readout })
+$form.Add_Resize({ Set-StatusRoom; Step-Places })
 
 # Small always-on-top window shown during a run (the main window is minimized so it never covers Mengtai).
 $mini = New-Object System.Windows.Forms.Form
@@ -274,7 +274,7 @@ function Update-Summary {
     $lblEmpty.Visible = ($grid.Rows.Count -eq 0)
     $checked = @($all | Where-Object { $_.Cells['pick'].Value -eq $true })
     $psd = 0; foreach ($r in $checked) { $psd += $r.Tag.PsdCount }
-    $readout.Value = $psd
+    try { Show-Ticked $checked } catch { }   # the other looks show it large
     $issues = @($all | Where-Object { $_.Tag.Status -eq 'error' -or $_.Tag.Status -eq 'empty' }).Count
     $text = "$($all.Count) 个文件夹，勾了 $($checked.Count) 个，共 $psd 个 PSD"
     if ($issues -gt 0) { $text += "，$issues 个缺 PSD" }
@@ -465,7 +465,7 @@ function Add-OrderRow($f, $sent) {
     $i = $grid.Rows.Add($false, $(if ($null -ne $f.Number) { $f.Number } else { '' }), $f.Name, $f.PsdCount, $f.Leftover.Count, $f.MissingPsd.Count, $statusText[$f.Status], '')
     $row = $grid.Rows[$i]
     $row.Tag = $f
-    $row.Cells['name'].ToolTipText = $f.Name
+    $row.Cells['name'].ToolTipText = $f.Name; $row.Cells['name'].Tag = Get-RowGroup $f   # for the colours of a look
     if ($f.Status -eq 'nonumber') { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = $grey }
     elseif ($f.Status -eq 'error' -or $f.Status -eq 'empty') { $row.Cells['state'].Style.ForeColor = $errInk; $row.Cells['miss'].Style.ForeColor = $errInk }
     elseif ($f.Status -eq 'warn') { $row.Cells['state'].Style.ForeColor = $warnInk; $row.Cells['left'].Style.ForeColor = $warnInk }

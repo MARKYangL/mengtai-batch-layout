@@ -10,15 +10,17 @@ $lnkOther.Add_LinkClicked({ if (-not $script:Busy) { Show-OtherWindow } })
 function Show-OtherLine {
     $now = Get-Date; $l = Get-OtherLine $now
     $c = $(switch ($l.Color) { 'red' { $errInk } 'orange' { $warnInk } 'grey' { $grey } default { [MtUi]::Blue } })
-    # The other looks have a strip at the top that draws the name and the version itself, the version a little lower than in the
-    # original look, see MtStrip. The line has to stand on that strip, else the strip would cover it.
+    # The other looks have a strip at the top that draws the name and the version itself, each at its own height. The line has to
+    # stand on that strip, else the strip would cover it.
     $on = [MtLook]::On; $under = $(if ($on) { $strip } else { $form }); $moved = ($lnkOther.Parent -ne $under)
-    if ($moved) { $lnkOther.Parent = $under; $lnkOther.BringToFront() }
-    if ($moved -or $lnkOther.Text -ne $l.Text) {
-        $lnkOther.Text = $l.Text; $k = [Math]::Max(1.0, $smallFont.Height / 16.0); $wide = $lnkOther.PreferredSize.Width   # it sizes itself to its letters
-        $lnkOther.Left = $(if ($on) { $strip.Width - [int](26 * $k) - [System.Windows.Forms.TextRenderer]::MeasureText($version, $smallFont).Width } else { $lblVer.Left }) - $wide - [int](14 * $uiScale)
-        $lnkOther.Top = $(if ($on) { [Math]::Max($strip.Low, [int](57 * $k)) } else { $lblVer.Top })
-    }
+    if ($moved) { $lnkOther.Parent = $under; $lnkOther.BringToFront(); $lnkOther.LinkBehavior = Get-LinkLine }
+    $lnkOther.Text = $l.Text; $wide = $lnkOther.PreferredSize.Width   # it sizes itself to its letters
+    if ($on) {
+        $k = $uiScale; $y = $(switch ([MtLook]::Now.Id) { 'device' { 19 } 'tracks' { 44 } default { 66 } }); $edge = $(if ([MtLook]::Now.Id -eq 'tracks') { 12 } else { 24 })
+        $x = $strip.Width - [int]($edge * $k) - [System.Windows.Forms.TextRenderer]::MeasureText($version, $smallFont).Width - $wide - [int](14 * $k); $lnkOther.LinkBehavior = Get-LinkLine
+        $lnkOther.Location = New-Object System.Drawing.Point $x, ([int]($y * $k - $lnkOther.Height / 2)); $strip.LineRight = $x - [int](12 * $k)
+    } elseif ($moved -or $lnkOther.Tag -ne $l.Text) { $lnkOther.LinkBehavior = 'HoverUnderline'; $lnkOther.Location = New-Object System.Drawing.Point ($lblVer.Left - $wide - [int](14 * $uiScale)), $lblVer.Top }
+    $lnkOther.Tag = $l.Text
     $lnkOther.LinkColor = $c; $lnkOther.VisitedLinkColor = $c
     $tipOther.SetToolTip($lnkOther, $(if ($script:OtherOk) { "$(Get-MomentText $script:OtherOk $now) 读过。点一下看每台机器" } else { '点一下设置或查看' }))
 }

@@ -49,7 +49,7 @@ public static class MtUi {
             var gr = e.Graphics; gr.SmoothingMode = SmoothingMode.AntiAlias;
             var mark = g.Rows[e.RowIndex].Cells[column].Tag as string;   // "part": some of the group; "none": nothing to tick
             if (mark == "none") { e.Handled = true; return; }
-            if (MtLook.On) { MtLook.PaintCheck(gr, e.CellBounds, mark == "part" ? 2 : on ? 1 : 0, locked); e.Handled = true; return; }
+            if (MtLook.On) { MtLook.PaintCheck(gr, g, e.RowIndex, e.CellBounds, mark == "part" ? 2 : on ? 1 : 0, locked); e.Handled = true; return; }
             using (var path = Round(box, 5)) {
                 if (mark == "part") {
                     using (var b = new SolidBrush(Blue)) gr.FillPath(b, path);
@@ -78,7 +78,7 @@ public static class MtUi {
             e.PaintBackground(e.CellBounds, true);
             var gr = e.Graphics; gr.SmoothingMode = SmoothingMode.AntiAlias;
             float k = Math.Max(1f, e.CellBounds.Height / 36f), x = e.CellBounds.X + 14 * k, y = e.CellBounds.Y + e.CellBounds.Height / 2f, a = 4.5f * k;
-            using (var pen = new Pen(Secondary, 1.8f * k)) {
+            using (var pen = new Pen(MtLook.ArrowColor(g, e.RowIndex), 1.8f * k)) {
                 pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
                 gr.DrawLines(pen, t == "open" ? new PointF[] { new PointF(x - a, y - a / 2), new PointF(x, y + a / 2), new PointF(x + a, y - a / 2) }
                                               : new PointF[] { new PointF(x - a / 2, y - a), new PointF(x + a / 2, y), new PointF(x - a / 2, y + a) });
@@ -91,6 +91,8 @@ public static class MtUi {
 public class MtButton : Button {
     public bool Primary;
     public int Radius = 8;
+    public int Tone; public bool Socket; public Color Under;   // only for the other looks, see MtLook.PaintButton
+    public bool ShowsFocus { get { return ShowFocusCues; } }
     bool hover, down;
     public MtButton() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
@@ -148,6 +150,7 @@ public class MtSwitch : CheckBox {
 // White rounded panel with a hairline border.
 public class MtCard : Panel {
     public int Radius = 12;
+    public bool Bare, Panel;   // only for the other looks: the list and the bottom part of the main window
     public MtCard() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = MtUi.Card;

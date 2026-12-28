@@ -179,7 +179,7 @@ function Set-SaveText {
 function Set-SaveTextNow {
     $n = $script:SaveNow; $k = $(if ($uiScale -ge 1.4) { $uiScale } else { 1 })
     $right = $cardRun.ClientSize.Width - [int](18 * $k)
-    if ($readout -and $readout.Visible) { $right = $readout.Left - [int](8 * $k) }   # the large number of the other looks
+    if ([MtLook]::On -and $script:SaveRight) { $right = $script:SaveRight }   # the other looks have the tick boxes beside it
     $btnSave.Width = [Math]::Max([int](60 * $k), $right - $btnSave.Left)
     if (-not $script:SaveTip) { $script:SaveTip = New-Object System.Windows.Forms.ToolTip }
     if (-not $n.Path) { $btnSave.Text = $(if ($n.State -eq 'found') { '还没定，点这里选' } else { '正在找…' }); $script:SaveTip.SetToolTip($btnSave, ''); return }
