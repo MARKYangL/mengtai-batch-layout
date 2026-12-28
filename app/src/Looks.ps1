@@ -312,7 +312,8 @@ public static class MtLook {
     }
 
     public static void PaintSwitch(Graphics g, CheckBox c) {
-        float k = K(c); g.Clear(Now.Card); g.SmoothingMode = SmoothingMode.AntiAlias; g.ScaleTransform(k, k); bool on = c.Checked; var t = new RectangleF(.5f, (c.Height / k - 22) / 2f, 38, 21);
+        // As large as the box: at 125% the letters grow, the box does not, and the text would run into the next switch.
+        float k = Math.Min(K(c), Math.Max(1f, c.Height / 26f)); g.Clear(Now.Card); g.SmoothingMode = SmoothingMode.AntiAlias; g.ScaleTransform(k, k); bool on = c.Checked; var t = new RectangleF(.5f, (c.Height / k - 22) / 2f, 38, 21);
         float kx = on ? t.Right - 19 : t.X + 3; var knob = new RectangleF(kx, t.Y + 3, 16, 15);
         if (Now == MtSkin.Cockpit) {
             using (var p = Cut(t, 6)) { using (var b = new SolidBrush(on ? Rgb(0x0C4A5E) : Rgb(0x08131E))) g.FillPath(b, p); using (var q = new Pen(on ? Now.Accent : Rgb(0x5E8298), 1.2f)) g.DrawPath(q, p); }

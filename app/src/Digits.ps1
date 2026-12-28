@@ -373,6 +373,7 @@ public static class MtDigits {
             if (copies == null && (q.W > r.W + 0.5 * r.High || (q.Fit >= 0.85 && q.Digits != r.Digits))) return false;
         }
         if (copies == null) return r.Fit >= 0.93 && r.Gap <= 0.9;   // nothing to hold it against
+        if (r.Digits != copies.Digits && r.Lead < 0.15) return false;   // an 8 with its left side gone is close to a 3, but not as clearly as a real 3
         return r.Fit >= copies.Fit - 0.025 && Math.Abs(r.High - copies.High) <= Slack(copies.High) && r.Gap <= copies.Gap + 0.3;
     }
     // The first number (pictures) or the second (copies); -1 when it cannot be told for sure.
