@@ -1,29 +1,30 @@
 ﻿# Apple-like controls for WinForms: rounded buttons, switches, rounded panels, a progress bar, and a
-# rounded check box in grid cells. Dot-source this file before building the window.
+# rounded check box in grid cells. Dot-source Looks.ps1 and then this file before building the window.
 
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 
 if (-not ('MtUi' -as [type])) {
-Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition (@"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 public static class MtUi {
-    public static readonly Color Bg = Color.FromArgb(236, 236, 240);
-    public static readonly Color Card = Color.White;
-    public static readonly Color Text = Color.FromArgb(29, 29, 31);
-    public static readonly Color Secondary = Color.FromArgb(134, 134, 139);
-    public static readonly Color Separator = Color.FromArgb(229, 229, 234);
-    public static readonly Color Blue = Color.FromArgb(0, 122, 255);
-    public static readonly Color BlueHover = Color.FromArgb(10, 132, 255);
-    public static readonly Color BluePressed = Color.FromArgb(0, 98, 204);
-    public static readonly Color Green = Color.FromArgb(52, 199, 89);
-    public static readonly Color Orange = Color.FromArgb(201, 120, 0);
-    public static readonly Color Red = Color.FromArgb(255, 59, 48);
-    public static readonly Color RowAlt = Color.FromArgb(250, 250, 252);
-    public static readonly Color Selected = Color.FromArgb(220, 233, 255);
+    public static Color Bg = Color.FromArgb(236, 236, 240);
+    public static Color Card = Color.White;
+    public static Color Text = Color.FromArgb(29, 29, 31);
+    public static Color Secondary = Color.FromArgb(134, 134, 139);
+    public static Color Separator = Color.FromArgb(229, 229, 234);
+    public static Color Blue = Color.FromArgb(0, 122, 255);
+    public static Color BlueHover = Color.FromArgb(10, 132, 255);
+    public static Color BluePressed = Color.FromArgb(0, 98, 204);
+    public static Color Green = Color.FromArgb(52, 199, 89);
+    public static Color Orange = Color.FromArgb(201, 120, 0);
+    public static Color Red = Color.FromArgb(255, 59, 48);
+    public static Color RowAlt = Color.FromArgb(250, 250, 252);
+    public static Color Selected = Color.FromArgb(220, 233, 255);
+    public static Color GroupRow = Color.FromArgb(242, 244, 248);
 
     public static GraphicsPath Round(RectangleF r, float radius) {
         var p = new GraphicsPath();
@@ -48,6 +49,7 @@ public static class MtUi {
             var gr = e.Graphics; gr.SmoothingMode = SmoothingMode.AntiAlias;
             var mark = g.Rows[e.RowIndex].Cells[column].Tag as string;   // "part": some of the group; "none": nothing to tick
             if (mark == "none") { e.Handled = true; return; }
+            if (MtLook.On) { MtLook.PaintCheck(gr, e.CellBounds, mark == "part" ? 2 : on ? 1 : 0, locked); e.Handled = true; return; }
             using (var path = Round(box, 5)) {
                 if (mark == "part") {
                     using (var b = new SolidBrush(Blue)) gr.FillPath(b, path);
@@ -100,6 +102,7 @@ public class MtButton : Button {
     protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintButton(e.Graphics, this, hover, down); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : MtUi.Bg);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
@@ -127,6 +130,7 @@ public class MtSwitch : CheckBox {
     }
     protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintSwitch(e.Graphics, this); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : MtUi.Card);
         var track = new RectangleF(0.5f, (Height - 22) / 2f, 38, 22);
@@ -149,6 +153,7 @@ public class MtCard : Panel {
         BackColor = MtUi.Card;
     }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintCard(e.Graphics, this, Radius); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : MtUi.Bg);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
@@ -168,6 +173,7 @@ public class MtProgress : Control {
         Height = 6;
     }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintProgress(e.Graphics, this, v); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : MtUi.Card);
         var r = new RectangleF(0, 0, Width - 1, Height - 1);
@@ -196,6 +202,7 @@ public class MtField : Panel {
         Box.Width = Width - 20;
     }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintField(e.Graphics, this, focused); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : Color.White);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
@@ -224,6 +231,7 @@ public class MtSegment : Control {
         base.OnMouseClick(e);
     }
     protected override void OnPaint(PaintEventArgs e) {
+        if (MtLook.On) { MtLook.PaintSegment(e.Graphics, this); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : Color.White);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
@@ -243,5 +251,6 @@ public class MtSegment : Control {
         }
     }
 }
-"@
+
+"@ + $script:LooksCode)
 }
