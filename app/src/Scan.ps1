@@ -250,3 +250,75 @@ function Get-SkippedNumbers($all, [int[]]$selected) {
     return @($all | Where-Object { $null -ne $_.Number -and $_.Number -gt $lo -and $_.Number -lt $hi -and $selected -notcontains $_.Number } |
         ForEach-Object { $_.Number } | Sort-Object)
 }
+
+# ---------- PSD files that were only written in part ----------
+# The PC went off or the disk was full while the PSD was saved: the file is there but empty or cut off, and 蒙泰 would
+# leave the picture out or print half of it. The file says how long each of its parts is; the end must be there.
+# A file that cannot be opened right now is not called bad.
+if (-not ('MtPsd' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Threading.Tasks;
+public static class MtPsd {
+    static readonly ConcurrentDictionary<string, bool> known = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+    // For each path: true when the file is not whole. Read side by side, a network folder would be slow otherwise.
+    public static bool[] Broken(string[] paths) {
+        var r = new bool[paths.Length];
+        Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i => { r[i] = Broken(paths[i]); });
+        return r;
+    }
+    static bool Broken(string path) {
+        try {
+            var f = new FileInfo(path); if (!f.Exists) return false;
+            var key = path + "|" + f.Length + "|" + f.LastWriteTimeUtc.Ticks; bool b;
+            if (known.TryGetValue(key, out b)) return b;
+            if (f.Length == 0) b = true; else using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096)) b = !Whole(s);
+            known[key] = b; return b;
+        } catch { return false; }
+    }
+    static bool Whole(Stream s) {
+        long all = s.Length; if (all < 26) return false;
+        var h = Take(s, 26);
+        if (h[0] != '8' || h[1] != 'B' || h[2] != 'P' || h[3] != 'S') return false;
+        int v = h[5]; if (v != 1 && v != 2) return true;       // not a kind this code knows: no opinion
+        long channels = Num(h, 12, 2), height = Num(h, 14, 4), width = Num(h, 18, 4), depth = Num(h, 22, 2);
+        long at = 26;
+        for (int part = 0; part < 3; part++) {                 // colours, resources, layers: each starts with its length
+            int n = part == 2 && v == 2 ? 8 : 4;
+            if (at + n > all) return false;
+            s.Position = at; at += n + Num(Take(s, n), 0, n);
+            if (at > all) return false;
+        }
+        if (at + 2 > all) return false;                        // the picture itself
+        s.Position = at; long how = Num(Take(s, 2), 0, 2); at += 2;
+        if (how == 0) return at + channels * height * ((width * depth + 7) / 8) <= all;
+        if (how == 1) {
+            int n = v == 2 ? 4 : 2; long rows = channels * height;
+            if (rows <= 0 || rows > 20000000) return true;
+            if (at + rows * n > all) return false;
+            var t = Take(s, (int)(rows * n)); long sum = 0; for (int i = 0; i < t.Length; i += n) sum += Num(t, i, n);
+            return at + rows * n + sum <= all;
+        }
+        return true;
+    }
+    static long Num(byte[] b, int at, int n) { long x = 0; for (int i = 0; i < n; i++) x = x << 8 | b[at + i]; return x; }
+    static byte[] Take(Stream s, int n) { var b = new byte[n]; int k = 0, r; while (k < n && (r = s.Read(b, k, n - k)) > 0) k += r; if (k < n) throw new EndOfStreamException(); return b; }
+}
+'@
+}
+# Takes the bad ones out of the folders' PSD files and counts them as missing.
+function Set-BrokenPsd($folders) {
+    $all = @(foreach ($f in $folders) { $f.PsdFiles }); if (-not $all.Count) { return }
+    $bad = [MtPsd]::Broken([string[]]$all); $at = 0
+    foreach ($f in $folders) {
+        $good = @(); $out = @(); foreach ($p in $f.PsdFiles) { if ($bad[$at++]) { $out += (Split-Path -Leaf $p) } else { $good += $p } }
+        if (-not $out.Count) { continue }
+        $stems = @($out | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+        $f.PsdFiles = [string[]]$good; $f.PsdCount = $good.Count
+        $f.Leftover = [string[]]@($f.Leftover | Where-Object { $stems -notcontains [IO.Path]::GetFileNameWithoutExtension($_) })
+        $f.MissingPsd = [string[]]@(@($f.MissingPsd) + @($out | ForEach-Object { "$_（没存完，是坏的，要重新转）" }))
+        if ($f.Status -ne 'nonumber') { $f.Status = 'error' }
+    }
+}

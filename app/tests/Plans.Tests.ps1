@@ -233,6 +233,50 @@ Describe '不能错说「没有漏的」' {
     }
 }
 
+# 压缩包里的图和文件夹、.tpf 对数。插件整理完把包留在「已解压压缩包\提前打印12.28」里。
+Add-Type -AssemblyName System.IO.Compression
+function Png([int]$n) { return (Pic $n) -replace '\.psd$', '.png' }
+function Save-Zip([string]$rel, [string[]]$names) {
+    $f = Join-Path $script:World $rel; [void][IO.Directory]::CreateDirectory((Split-Path -Parent $f)); $s = [IO.File]::Create($f)
+    $z = New-Object System.IO.Compression.ZipArchive $s, 'Create'; foreach ($n in $names) { $w = $z.CreateEntry($n).Open(); $w.Write([byte[]](1, 2, 3), 0, 3); $w.Dispose() }; $z.Dispose(); $s.Dispose()
+}
+$leaf8 = 'GOFO-8，八组多件-123456【某某仓库】'; $dir8 = "Downloads\提前打印$md\八组\$leaf8"; $zip8 = "Downloads\已解压压缩包\提前打印$md\$leaf8.zip"
+# One plan: $have pictures in the folder (none: the folder is gone), $pack names in the pack, $laid pictures in the layout file.
+function Get-One($have, $pack, $laid, $more = @{}) {
+    New-World; $a = Join-Path $script:World $dir8
+    if ($have) { [void](Add-Order $dir8 @($have | ForEach-Object { Pic $_ })) }
+    if ($pack) { Save-Zip $zip8 $pack }
+    if ($laid) { Save-Tpf "$mdBefore\1 八组 8.tpf" (At $a @($laid | ForEach-Object { Pic $_ })) }
+    Save-List @((P '1' 'GOFO-8，八组多件' 10 $more)); $r = Look; $x = $r.Rows['1']; return "$($x.Kind) / $($x.Text) / $($r.Head.Color)"
+}
+function Get-Many([int]$n, [int]$few) {
+    New-World; $l = @(); $t = @()
+    foreach ($i in 1..$n) { $q = @((Pic ($i * 10)), (Pic ($i * 10 + 1))); $t += At (Add-Order "Downloads\提前打印$md\八组\GOFO-$($i)8，八组多件-$(100000 + $i)【某某仓库】" $q) $q; $l += P "$i" "GOFO-$($i)8，八组多件" 5 @{ orders = $(if ($i -le $few) { 5 } else { 2 }) } }
+    Save-Tpf "$mdBefore\1.tpf" $t; Save-List $l; $r = Look; return "$(@($r.All | Where-Object { $_.Kind -eq 'look' }).Count) $($r.Doubts.Count)"
+}
+Describe '文件夹里少了图也要说出来' {
+    $ten = @(1..10 | ForEach-Object { Png $_ })
+    It '一张没转成、PNG 又删了' { Get-One (1..9) $ten (1..9) | Should Be 'part / 少了 1 张图：压缩包里有 10 张，文件夹里没有它们（文件夹里的 9 张都排了：1 八组 8） / red' }
+    It '一张不少' { Get-One (1..10) $ten (1..10) | Should Be 'done / 1 八组 8 / green' }
+    It '没有压缩包、不知道单数：照旧' { Get-One (1..9) $null (1..9) | Should Be 'done / 1 八组 8 / green' }
+    It '没有压缩包，计划写着 10 单' { Get-One (1..9) $null (1..9) @{ orders = 10 } | Should Be 'look / 图只有 9 单的，计划写着 10 单，看看是不是少了图或者后来加了单（1 八组 8） / orange' }
+    It '下载以后计划又加了件数' { Get-One (1..10) $ten (1..10) @{ gotQty = 10; qty = 16; orders = 16 } | Should Be 'look / 下载时是 10 件，现在 16 件，后来加的没下（排过的：1 八组 8） / orange' }
+    It '还没排、又少图' { Get-One (1..9) $ten $null | Should Be 'todo / 下载好了，9 张图，少了 1 张图：压缩包里有 10 张，文件夹里没有它们 / red' }
+    It '排了一半、又少图' { Get-One (1..9) $ten (1..4) | Should Be 'part / 只排了 4/9 张（1 八组 8），还少了 1 张图：压缩包里有 10 张，文件夹里没有它们 / red' }
+    It '包里两张同名的，只解压出一张' { Get-One (1..2) @("正面/$(Png 1)", "背面/$(Png 1)", (Png 2)) (1..2) | Should Be 'part / 少了 1 张图：压缩包里有 3 张，文件夹里没有它们（文件夹里的 2 张都排了：1 八组 8） / red' }
+    It '包里的说明文件不算图' { Get-One (1..2) @((Png 1), (Png 2), '说明.txt', 'x/') (1..2) | Should Be 'done / 1 八组 8 / green' }
+    It '打完把文件夹删了：和压缩包对' {
+        Get-One $null $ten (1..10) | Should Be 'done / 1 八组 8（10 张，文件夹不在了，和压缩包对过，一张不少） / green'
+        Get-One $null $ten (1..9) | Should Be 'part / 少了 1 张图：压缩包里有 10 张，只排了 9 张（1 八组 8），文件夹不在这台电脑上了 / red'
+    }
+    It '压缩包是坏的：当没有' { New-World; $a = Add-Order $dir8 @((Pic 1)); $f = Join-Path $script:World $zip8; [void][IO.Directory]::CreateDirectory((Split-Path -Parent $f)); [IO.File]::WriteAllText($f, '坏的'); Save-Tpf 'x\1.tpf' (At $a @((Pic 1))); Save-List @((P '1' 'GOFO-8，八组多件')); (Look).Rows['1'].Kind | Should Be 'done' }
+    It '大多数计划的单数都不够：是单数对不上号，不逐个报' { Get-Many 6 2 | Should Be '2 0'; Get-Many 6 5 | Should Be '0 1' }
+    It '同一组的第二波：只说新的没排' {
+        New-World; $a = Add-Order "Downloads\提前打印$md\八组\GOFO-8，八组多件-111111【某某仓库】" @((Pic 1)); Save-Tpf 'x\1.tpf' (At $a @((Pic 1))); [void](Add-Order "Downloads\提前打印$md\八组\GOFO-38，八组多件-222222【某某仓库】" @((Pic 2)))
+        Save-List @((P '1' 'GOFO-8，八组多件'), (P '2' 'GOFO-38，八组多件'), (P '3' 'GOFO-48，八组多件')); $r = Look; "$($r.Rows['1'].Kind) $($r.Rows['2'].Kind) $($r.Rows['3'].Kind)" | Should Be 'done todo none'
+    }
+}
+
 Describe '清单文件' {
     It 'Chrome 和 Edge 各写一份：合在一起，件数照后读的' {
         New-World; Save-List @((P '1' 'GOFO-8，八组' 10 @{ packs = @('a-111111') }), (P '2' 'GOFO-18，八组')) $early; Save-List @((P '1' 'GOFO-8，八组' 12), (P '3' 'GOFO-28，八组')) $now @{} $day 'bbbb2222'

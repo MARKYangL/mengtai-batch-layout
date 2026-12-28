@@ -412,6 +412,7 @@ function Import-GroupFolder([string]$dir, [bool]$keep = $false) {
     $txtDir.Text = $dir
     $script:Groups = @($found.Groups)
     $script:Folders = @(if ($script:Groups) { Get-GroupOrders $found } else { Get-GofoFolders $dir })
+    Set-BrokenPsd $script:Folders
     if ($before) { Restore-GroupMemory $before }
     $script:Marking = $true
     try {

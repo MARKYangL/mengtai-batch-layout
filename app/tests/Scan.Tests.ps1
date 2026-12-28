@@ -184,3 +184,27 @@ Describe '文档名跟着勾的单：几个组一起打' {
     }
     It '一个都没勾：还是文件夹自己的名字' { Get-NameGroup 'C:\x\九组十组' @() ([DateTime]'2026-12-26') @() | Should Be '九组十组' }
 }
+
+# A PSD as Photoshop writes it: header, colours, resources, layers, picture (packed rows unless $how is 0).
+function ConvertTo-Big([long]$v, [int]$n) { $b = New-Object byte[] $n; for ($i = $n - 1; $i -ge 0; $i--) { $b[$i] = [byte]($v -band 255); $v = $v -shr 8 }; return , $b }
+function New-Psd([int]$how = 1, [int]$v = 1, [int]$layer = 500) {
+    $m = New-Object System.IO.MemoryStream; $l = $(if ($v -eq 2) { 8 } else { 4 }); $c = $(if ($v -eq 2) { 4 } else { 2 })
+    foreach ($b in @([Text.Encoding]::ASCII.GetBytes('8BPS'), (ConvertTo-Big $v 2), (New-Object byte[] 6), (ConvertTo-Big 4 2), (ConvertTo-Big 30 4), (ConvertTo-Big 40 4), (ConvertTo-Big 8 2), (ConvertTo-Big 3 2), (ConvertTo-Big 0 4), (ConvertTo-Big 100 4), (New-Object byte[] 100), (ConvertTo-Big $layer $l), (New-Object byte[] $layer), (ConvertTo-Big $how 2))) { $m.Write([byte[]]$b, 0, $b.Length) }
+    if ($how -eq 0) { $m.Write((New-Object byte[] 4800), 0, 4800) } else { foreach ($i in 1..120) { $m.Write((ConvertTo-Big 7 $c), 0, $c) }; $m.Write((New-Object byte[] 840), 0, 840) }
+    return , $m.ToArray()
+}
+Describe 'Set-BrokenPsd' {
+    $psd = New-Psd; $n = 0
+    foreach ($c in @(@('好的', $psd, $false), @('没压缩的', (New-Psd 0), $false), @('PSB', (New-Psd 1 2), $false), @('没有图层', (New-Psd 1 1 0), $false), @('空的', @(), $true), @('断电后全是 0', (New-Object byte[] 5000), $true), @('断在图层里', $psd[0..300], $true), @('断在最后', $psd[0..($psd.Length - 2)], $true), @('没压缩的少一截', (New-Psd 0)[0..3000], $true))) {
+        It "$($c[0])：坏的 = $($c[2])" { $f = Join-Path $TestDrive "p$($c[0]).psd"; [IO.File]::WriteAllBytes($f, [byte[]]$c[1]); [MtPsd]::Broken([string[]]@($f))[0] | Should Be $c[2] }
+    }
+    It '坏的不算 PSD，算缺；没有的文件不说坏' {
+        $g = Join-Path $TestDrive 'broken'; $d = Join-Path $g 'GOFO-8，八组'; [void][IO.Directory]::CreateDirectory($d)
+        foreach ($k in '1.psd', '2.psd', '3.psd') { [IO.File]::WriteAllBytes((Join-Path $d $k), $psd) }; foreach ($k in '2.png', '3.png') { [IO.File]::WriteAllText((Join-Path $d $k), 'x') }
+        [IO.File]::WriteAllBytes((Join-Path $d '2.psd'), [byte[]]@())
+        $r = @(Get-GofoFolders $g); Set-BrokenPsd $r
+        "$($r[0].PsdCount) $($r[0].Status) $($r[0].MissingPsd -join ',') $($r[0].Leftover -join ',')" | Should Be '2 error 2.psd（没存完，是坏的，要重新转） 3.png'
+        [MtPsd]::Broken([string[]]@((Join-Path $d '9.psd')))[0] | Should Be $false
+        Set-BrokenPsd @()
+    }
+}

@@ -34,10 +34,14 @@ public class MtPlan {
     public string Kind = "";       // todo 没排, part 没排全, none 没下载, look 拿不准, done 排过
     public string Text = "";
     public int Laid, Total;        // pictures
+    public int Orders = -1;        // how many orders the page says the plan has, -1 when not known
+    public int Qty = -1, GotQty = -1;          // pieces on the page now, and when the plugin downloaded it
+    internal bool Counted, Fewer;              // orders could be counted from the picture names; fewer than the page says
     public bool Unchecked;         // done, but the folder is gone, so the pictures could not be counted
     public string[] Files = new string[0];     // .tpf names, most pictures first
     public string[] Paths = new string[0];     // order folders on this PC
     public string[] Missing = new string[0];   // pictures that are in no .tpf
+    public int Lost;                           // ... of these, how many are not in the folder either
 }
 
 // A set of names. (HashSet is in System.Core, which Windows PowerShell does not always hand to the compiler.)
@@ -271,7 +275,11 @@ public class MtPlans {
         }
         Twins(byName, sure, unsure);
         for (int i = 0; i < Plans.Length; i++) Judge(Plans[i], sure[0][i], unsure[0][i], sure[1][i], unsure[1][i], other[i], index, was, sent);
+        // More than half of the plans "too few": the numbers in the names are then not one per order, and the count means nothing.
+        int counted = 0, fewer = 0; foreach (var p in Plans) { if (p.Counted) counted++; if (p.Fewer) fewer++; }
+        if (fewer >= 3 && fewer * 2 > counted) { NoCount = fewer; foreach (var p in Plans) if (p.Fewer) Set(p, "done", Say(p.Files)); }
     }
+    public int NoCount;            // the count of orders was not used, that many plans did not match
 
     // Plans of one day with the very same name. As many different packs as plans: each has its own. Which is whose does not matter then.
     void Twins(Dictionary<string, List<int>> byName, List<MtDir>[][] sure, List<KeyValuePair<MtDir, string>>[][] unsure) {
@@ -304,7 +312,83 @@ public class MtPlans {
         return a;
     }
 
-    class Count { public int Total, Laid, Changed, NoPsd; public List<MtPlanPic> By = new List<MtPlanPic>(); public List<string> Missing = new List<string>(); public bool Broken, Old; }
+    // ---------- what the pack held ----------
+    // The folder only shows the pictures that are still in it. A picture that was never made into a PSD and whose PNG was
+    // deleted, or that got lost while copying, leaves no trace there. The plugin keeps every pack it unpacked in
+    // 已解压压缩包\提前打印12.28, so its list of files says what has to be there. Picture name without ending -> file name;
+    // null when there is no pack or it cannot be read. twice: names that were in the pack more than once (only one is unpacked).
+    static readonly string[] InPack = { ".psd", ".png", ".jpg", ".jpeg", ".tif", ".tiff" };
+    static Dictionary<string, string> Pack(string orderFolder, string[] old, List<string> twice) {
+        var from = new List<string> { orderFolder }; from.AddRange(old);
+        foreach (var f in from) for (var p = Parent(f); p != "" && Parent(p) != ""; p = Parent(p)) {
+            var zip = Parent(p) + Path.DirectorySeparatorChar + "已解压压缩包" + Path.DirectorySeparatorChar + Leaf(p) + Path.DirectorySeparatorChar + Leaf(f) + ".zip";
+            try {
+                if (!File.Exists(zip)) continue;
+                var a = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var e in ZipNames(zip)) {
+                    var n = Regex.Replace(Leaf(e), "[<>:\"/\\\\|?*\\x00-\\x1F]", "_").TrimEnd(' ', '.'); int i = n.LastIndexOf('.');
+                    if (i <= 0 || Array.IndexOf(InPack, n.Substring(i).ToLowerInvariant()) < 0) continue;
+                    var s = n.Substring(0, i); if (a.ContainsKey(s)) twice.Add(n); else a[s] = n;
+                }
+                return a.Count > 0 ? a : null;
+            } catch { }
+        }
+        return null;
+    }
+    // The names in a zip, from the list at its end. Written out here: Windows PowerShell does not always hand System.IO.Compression to the compiler.
+    static List<string> ZipNames(string zip) {
+        var names = new List<string>();
+        using (var s = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            int n = (int)Math.Min(s.Length, 65557); var b = new byte[n]; s.Position = s.Length - n; Fill(s, b);
+            int e = n - 22; while (e >= 0 && BitConverter.ToUInt32(b, e) != 0x06054b50) e--;
+            if (e < 0) throw new InvalidDataException();
+            long size = BitConverter.ToUInt32(b, e + 12), at = BitConverter.ToUInt32(b, e + 16);
+            if (at == 0xFFFFFFFF || size == 0xFFFFFFFF || BitConverter.ToUInt16(b, e + 10) == 0xFFFF) {      // larger than 4 GB
+                if (e < 20 || BitConverter.ToUInt32(b, e - 20) != 0x07064b50) throw new InvalidDataException();
+                var h = new byte[56]; s.Position = BitConverter.ToInt64(b, e - 12); Fill(s, h);
+                if (BitConverter.ToUInt32(h, 0) != 0x06064b50) throw new InvalidDataException();
+                size = BitConverter.ToInt64(h, 40); at = BitConverter.ToInt64(h, 48);
+            }
+            if (size > 64 * 1024 * 1024) throw new InvalidDataException();
+            var d = new byte[(int)size]; s.Position = at; Fill(s, d);
+            for (int p = 0; p + 46 <= d.Length && BitConverter.ToUInt32(d, p) == 0x02014b50;) {
+                int l = BitConverter.ToUInt16(d, p + 28);
+                var name = Encoding.UTF8.GetString(d, p + 46, l);
+                if (!name.EndsWith("/") && !name.EndsWith("\\")) names.Add(name);
+                p += 46 + l + BitConverter.ToUInt16(d, p + 30) + BitConverter.ToUInt16(d, p + 32);
+            }
+        }
+        return names;
+    }
+    static void Fill(Stream s, byte[] b) { int n = 0, r; while (n < b.Length && (r = s.Read(b, n, b.Length - n)) > 0) n += r; if (n < b.Length) throw new EndOfStreamException(); }
+    // What was in the packs of these folders and is neither in the folders nor in a layout file. packed: pictures in the packs.
+    List<string> Lost(MtDir[] dirs, Dictionary<string, List<MtPlanPic>> index, Dictionary<string, string[]> was, out int packed) {
+        var need = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); var twice = new List<string>(); var have = new MtNames(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in dirs) {
+            string[] old; if (!was.TryGetValue(d.Path, out old)) old = new string[0];
+            var t = new List<string>(); var a = Pack(d.Path, old, t);
+            if (a != null) { foreach (var e in a) need[e.Key] = e.Value; foreach (var x in t) if (!twice.Contains(x)) twice.Add(x); }
+            try { if (Directory.Exists(d.Path)) foreach (var e in Images(d.Path)) have.Add(e.Key); } catch { }
+        }
+        packed = need.Count + twice.Count;
+        var lost = new List<string>();
+        foreach (var e in need) {
+            if (have.Contains(e.Key)) continue;
+            List<MtPlanPic> hits; bool laid = false;
+            if (index.TryGetValue(e.Key, out hits)) foreach (var h in hits) if (Array.Exists(dirs, d => Norm(Leaf(Parent(h.Path))) == d.Names[0])) { laid = true; break; }
+            if (!laid) lost.Add(e.Value + "（文件夹里没有，压缩包里有）");
+        }
+        foreach (var x in twice) lost.Add(x + "（包里有两张同名的，只解压出一张）");
+        return lost;
+    }
+    // How many orders these picture names belong to, or -1 when one of them holds no order number.
+    static int OrdersIn(IEnumerable<string> stems) {
+        var n = new MtNames(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in stems) { var m = Regex.Match(s, @"[0-9]{10,}"); if (!m.Success) return -1; n.Add(m.Value); }
+        return n.Count;
+    }
+
+    class Count { public int Total, Laid, Changed, NoPsd; public List<MtPlanPic> By = new List<MtPlanPic>(); public List<string> Missing = new List<string>(); public bool Broken, Old; public MtNames All = new MtNames(StringComparer.OrdinalIgnoreCase); public int Orders = -1; }
     // How many pictures of these folders are in layout files.
     Count Look(MtPlan p, IEnumerable<MtDir> dirs, Dictionary<string, List<MtPlanPic>> index, Dictionary<string, string[]> was) {
         var c = new Count(); var done = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -327,10 +411,11 @@ public class MtPlans {
                     if (best == null || h.Time > best.Time) best = h;
                     if (!place || e.Value == null || e.Value.LastWriteTime <= h.Time.AddSeconds(3)) changed = false;
                 }
-                done[e.Key] = best != null;
+                done[e.Key] = best != null; c.All.Add(e.Key);
                 if (best != null) { c.Laid++; c.By.Add(best); if (changed) c.Changed++; c.Missing.Remove(e.Key); } else if (first) { c.Missing.Add(e.Key); if (older) c.Old = true; }
             }
         }
+        c.Orders = OrdersIn(done.Keys);
         return c;
     }
     static bool Same(string a, string b) { return string.Equals(a.Replace('/', '\\'), b.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase); }
@@ -343,23 +428,30 @@ public class MtPlans {
             var c = Look(p, here, index, was); p.Total = c.Total; p.Laid = c.Laid; p.Missing = c.Missing.ToArray(); p.Files = FilesOf(c.By); var by = Say(p.Files);
             if (c.Broken) { Set(p, "look", "文件夹打不开，没法核对"); return; }
             if (c.Total == 0) {
-                if (there.Count > 0) { Gone(p, there, "图已经不在文件夹里"); return; }
+                if (there.Count > 0) { GoneChecked(p, there, index, was, "图已经不在文件夹里", "图已经不在文件夹里，和压缩包对过，一张不少", "图已经不在文件夹里"); return; }
                 Set(p, "todo", "文件夹在，里面没有图" + Why(p)); return;
             }
+            int packed; var lost = Lost(here.ToArray(), index, was, out packed);
+            string less = lost.Count > 0 ? "少了 " + lost.Count + " 张图：压缩包里有 " + packed + " 张，文件夹里没有它们" : "";
             string psd = c.NoPsd > 0 ? "，有 " + c.NoPsd + " 张还没转成 PSD" : "";
+            if (lost.Count > 0) { var m = new List<string>(p.Missing); m.AddRange(lost); p.Missing = m.ToArray(); p.Lost = lost.Count; }
+            p.Counted = p.Orders > 0 && c.Orders >= 0;
             if (c.Laid == c.Total) {
+                if (less != "") { Set(p, "part", less + "（文件夹里的 " + c.Total + " 张都排了：" + by + "）"); return; }
                 if (c.Changed > 0) Set(p, "look", "排过（" + by + "），但 " + c.Changed + " 张图后来又改过");
                 else if (p.Trouble != "") Set(p, "look", "排过（" + by + "），但插件说" + p.Trouble);
+                else if (p.GotQty >= 0 && p.Qty > p.GotQty) Set(p, "look", "下载时是 " + p.GotQty + " 件，现在 " + p.Qty + " 件，后来加的没下（排过的：" + by + "）");
+                else if (p.Orders > 0 && c.Orders >= 0 && c.Orders < p.Orders) { p.Fewer = true; Set(p, "look", "图只有 " + c.Orders + " 单的，计划写着 " + p.Orders + " 单，看看是不是少了图或者后来加了单（" + by + "）"); }
                 else Set(p, "done", by);
                 return;
             }
-            if (c.Laid > 0) { Set(p, "part", "只排了 " + c.Laid + "/" + c.Total + " 张（" + by + "）" + psd); return; }
+            if (c.Laid > 0) { Set(p, "part", "只排了 " + c.Laid + "/" + c.Total + " 张（" + by + "）" + psd + (less != "" ? "，还" + less : "")); return; }
             foreach (var d in here) if (sent.Contains(d.Path)) { Set(p, "look", "发送过，没看到存好的 .tpf，看看蒙泰里存了没有"); return; }
             // Laid out from another copy whose picture names are different.
             if (there.Count > 0) { Gone(p, there, "和现在文件夹里的图对不上"); p.Kind = "look"; p.Unchecked = false; return; }
-            Set(p, "todo", "下载好了，" + c.Total + " 张图" + psd + (c.Old ? "。以前的 .tpf 里有同样的图，可能是重打的" : note)); return;
+            Set(p, "todo", "下载好了，" + c.Total + " 张图" + psd + (less != "" ? "，" + less : "") + (c.Old ? "。以前的 .tpf 里有同样的图，可能是重打的" : note)); return;
         }
-        if (there.Count > 0) { Gone(p, there, "文件夹不在这台电脑上了，没核对张数"); return; }
+        if (there.Count > 0) { GoneChecked(p, there, index, was, "文件夹不在这台电脑上了，没核对张数", "文件夹不在了，和压缩包对过，一张不少", "文件夹不在这台电脑上了"); return; }
         if (hereMaybe.Count > 0) {
             var dirs = hereMaybe.ConvertAll(e => e.Key); var c = Look(p, dirs, index, was); p.Paths = dirs.ConvertAll(d => d.Path).ToArray(); p.Total = c.Total; p.Laid = c.Laid; p.Missing = c.Missing.ToArray(); p.Files = FilesOf(c.By);
             if (c.Laid == 0 && !c.Broken && thereMaybe.Count == 0) Set(p, "todo", "没看到排过。有个像的文件夹，" + hereMaybe[0].Value);
@@ -378,6 +470,13 @@ public class MtPlans {
         var l = new List<MtPlanPic>(); foreach (var d in dirs) l.AddRange(d.Pics);
         var n = new MtNames(StringComparer.OrdinalIgnoreCase); foreach (var x in l) n.Add(Stem(x.Path));
         p.Files = FilesOf(l); p.Laid = n.Count; p.Unchecked = true; Set(p, "done", Say(p.Files) + "（" + n.Count + " 张，" + why + "）");
+    }
+    // The same, with the pictures counted against the pack when the pack is still there.
+    void GoneChecked(MtPlan p, List<MtDir> there, Dictionary<string, List<MtPlanPic>> index, Dictionary<string, string[]> was, string unknown, string whole, string gone) {
+        int packed; var lost = Lost(there.ToArray(), index, was, out packed);
+        Gone(p, there, packed > 0 ? whole : unknown);
+        if (packed > 0) p.Unchecked = false;
+        if (lost.Count > 0) { p.Missing = lost.ToArray(); p.Lost = lost.Count; Set(p, "part", "少了 " + lost.Count + " 张图：压缩包里有 " + packed + " 张，只排了 " + p.Laid + " 张（" + Say(p.Files) + "），" + gone); }
     }
     static void Set(MtPlan p, string kind, string text) { p.Kind = kind; p.Text = text; }
 }
@@ -421,7 +520,7 @@ function Read-PlanLists {
                 foreach ($p in @($j.plans)) {
                     $id = [string]$p.id; $seen = ConvertFrom-PlanTime (Get-JsonValue $p 'seen' 0)
                     $row = @{
-                        Id = $id; Title = [string]$p.title; Group = [string](Get-JsonValue $p 'group' ''); Qty = Get-JsonValue $p 'qty' $null; Seen = $seen
+                        Id = $id; Title = [string]$p.title; Group = [string](Get-JsonValue $p 'group' ''); Qty = Get-JsonValue $p 'qty' $null; Orders = $(if ($null -ne ($n = Get-JsonValue $p 'orders' $null)) { [int]$n } else { -1 }); GotQty = $(if ($null -ne ($n = Get-JsonValue $p 'gotQty' $null)) { [int]$n } else { -1 }); Seen = $seen
                         Names = @(@([string]$p.title) + @(Get-JsonValue $p 'names' @())); Packs = @(Get-JsonValue $p 'packs' @()); Folders = @(Get-JsonValue $p 'folders' @())
                         Trouble = [string](Get-JsonValue $p 'trouble' ''); Busy = [bool](Get-JsonValue $p 'busy' $false); Download = [string](Get-JsonValue $p 'download' '')
                     }
@@ -471,7 +570,7 @@ function Wait-PlanTask($task, [int]$ms) { [void]$task.Wait($ms) }   # PlansUi.ps
 # Looks for every plan of the list. $all: every list, to know the packs of other days.
 function Start-PlanLook($list, $all, [string]$printFolder) {
     $plans = foreach ($r in $list.Plans.Values) {
-        New-Object MtPlan -Property @{ Id = $r.Id; Title = $r.Title; Group = $r.Group; Trouble = $r.Trouble; Download = $r.Download; Busy = $r.Busy; Names = [string[]]@($r.Names); Packs = [string[]]@($r.Packs | Where-Object { $_ }); Folders = [string[]]@($r.Folders | Where-Object { $_ }) }
+        New-Object MtPlan -Property @{ Id = $r.Id; Title = $r.Title; Group = $r.Group; Trouble = $r.Trouble; Download = $r.Download; Busy = $r.Busy; Orders = $r.Orders; Qty = $(if ($null -ne $r.Qty) { [int]$r.Qty } else { -1 }); GotQty = $r.GotQty; Names = [string[]]@($r.Names); Packs = [string[]]@($r.Packs | Where-Object { $_ }); Folders = [string[]]@($r.Folders | Where-Object { $_ }) }
     }
     $others = @(foreach ($l in $all) { if ($l.Day -ne $list.Day) { foreach ($r in $l.Plans.Values) { $r.Packs } } })
     $was = New-Object 'System.Collections.Generic.Dictionary[string,string[]]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -506,6 +605,7 @@ function Get-PlanDoubts($list, $laid, $look, [DateTime]$now, [string]$printFolde
         if ($laid.Unreadable.Count) { $t += "$($laid.Unreadable.Count) 个 .tpf 读不出来：$(@($laid.Unreadable | Select-Object -First 3 | ForEach-Object { Split-Path -Leaf $_ }) -join '、')。" }
         else { $t += '「当天打印文件」太慢或打不开，没看完。' }
     } elseif ($laid.FileCount -eq 0) { $t += '「当天打印文件」里最近 30 天没有 .tpf，看看文件夹选对了没有。' }
+    if ($look.NoCount) { $t += "$($look.NoCount) 个计划的图比网页写的单数少，太多了，多半是单数对不上号，这次没按单数核对。" }
     if ($look.Error) { $t += "查的时候出错：$($look.Error)" }
     if (-not $look.Searched) { $t += '电脑里的文件夹没找完，写着「没下载」的可能其实有。' }
     if (@($badFiles).Count) { $t += "有清单文件读不出来：$(@($badFiles | Select-Object -First 2) -join '、')" }
