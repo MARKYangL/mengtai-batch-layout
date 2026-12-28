@@ -100,7 +100,7 @@ $btnPick = New-FlatButton '选择文件夹' $false; $btnPick.Width = 108; $btnPi
 $btnRefresh = New-FlatButton '刷新' $false; $btnRefresh.Width = 72; $btnRefresh.Location = '826,26'; $btnRefresh.Anchor = 'Top,Right'
 $btnSettings = New-FlatButton '设置' $false; $btnSettings.Width = 72; $btnSettings.Location = '906,26'; $btnSettings.Anchor = 'Top,Right'
 $lblVer = New-Text $version $smallFont $grey; $lblVer.Location = '906,62'; $lblVer.Anchor = 'Top,Right'
-# With another look this strip draws the name, the place and the version itself, in front of its picture.
+# With another look this strip draws the name, the place and the version itself.
 $strip = New-Object MtStrip; $strip.Visible = $false; $strip.Location = '0,0'; $strip.Size = New-Object System.Drawing.Size(1024, 92); $strip.Anchor = 'Top,Left,Right'
 $strip.Font = $titleFont; $strip.Small = $smallFont; $strip.Version = $version; $strip.Text = $lblDir.Text; $strip.TextRight = 596
 $lblDir.Add_TextChanged({ $strip.Text = $lblDir.Text; $strip.Invalidate() }); $txtDir.Add_TextChanged({ $strip.Place = $txtDir.Text; $strip.Invalidate() })
@@ -980,8 +980,7 @@ $btnStart.Add_Click({
     $say = Step-SaveTo; if ($say) { Show-Info "$say`n`n没问题就再点一次「开始排版」。"; return }   # the PC was asleep over midnight
     $script:PixelMode = [MtWin]::EnterRealPixels()
     $script:Busy = $true   # no update until everything is saved
-    [MtLook]::Hold = $true   # nothing moves while the program works
-    try { Start-Batch } finally { $script:Busy = $false; [MtLook]::Hold = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
+    try { Start-Batch } finally { $script:Busy = $false; [MtWin]::LeaveRealPixels($script:PixelMode); $script:PixelMode = $null }
 })
 $btnStop.Add_Click({ $script:StopRequested = $true })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { $grid.CommitEdit('CurrentCellChange') } })

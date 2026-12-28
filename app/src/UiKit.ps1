@@ -153,7 +153,7 @@ public class MtCard : Panel {
         BackColor = MtUi.Card;
     }
     protected override void OnPaint(PaintEventArgs e) {
-        if (MtLook.On) { MtLook.PaintCard(e.Graphics, this, Radius); return; }
+        if (MtLook.On) { MtLook.PaintCard(e.Graphics, this); return; }
         var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Parent != null ? Parent.BackColor : MtUi.Bg);
         var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);

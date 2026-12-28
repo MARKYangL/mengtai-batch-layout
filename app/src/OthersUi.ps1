@@ -10,8 +10,8 @@ $lnkOther.Add_LinkClicked({ if (-not $script:Busy) { Show-OtherWindow } })
 function Show-OtherLine {
     $now = Get-Date; $l = Get-OtherLine $now
     $c = $(switch ($l.Color) { 'red' { $errInk } 'orange' { $warnInk } 'grey' { $grey } default { [MtUi]::Blue } })
-    # On the picture that the looks have at the top it is a part of that picture, else its ground would be a dark box in it.
-    # The version is drawn there a little lower than in the original look, see MtStrip.
+    # The other looks have a strip at the top that draws the name and the version itself, the version a little lower than in the
+    # original look, see MtStrip. The line has to stand on that strip, else the strip would cover it.
     $on = [MtLook]::On; $under = $(if ($on) { $strip } else { $form }); $moved = ($lnkOther.Parent -ne $under)
     if ($moved) { $lnkOther.Parent = $under; $lnkOther.BringToFront() }
     if ($moved -or $lnkOther.Text -ne $l.Text) {
