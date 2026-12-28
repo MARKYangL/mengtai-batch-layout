@@ -17,7 +17,7 @@ function Show-OtherLine {
     if ($moved -or $lnkOther.Text -ne $l.Text) {
         $lnkOther.Text = $l.Text; $k = [Math]::Max(1.0, $smallFont.Height / 16.0); $wide = $lnkOther.PreferredSize.Width   # it sizes itself to its letters
         $lnkOther.Left = $(if ($on) { $strip.Width - [int](26 * $k) - [System.Windows.Forms.TextRenderer]::MeasureText($version, $smallFont).Width } else { $lblVer.Left }) - $wide - [int](14 * $uiScale)
-        $lnkOther.Top = $(if ($on) { [int](57 * $k) } else { $lblVer.Top })
+        $lnkOther.Top = $(if ($on) { [Math]::Max($strip.Low, [int](57 * $k)) } else { $lblVer.Top })
     }
     $lnkOther.LinkColor = $c; $lnkOther.VisitedLinkColor = $c
     $tipOther.SetToolTip($lnkOther, $(if ($script:OtherOk) { "$(Get-MomentText $script:OtherOk $now) 读过。点一下看每台机器" } else { '点一下设置或查看' }))

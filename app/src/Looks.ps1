@@ -401,7 +401,7 @@ public static class MtLook {
 
 // The strip at the top of the window: moves, and shows the name and place of the open folder.
 public class MtStrip : Control {
-    public string Place = "", Version = ""; public Font Small; public int TextRight;
+    public string Place = "", Version = ""; public Font Small; public int TextRight, Low;   // Low: the small line on the right never starts higher, below the buttons
     Bitmap frame; readonly Timer timer = new Timer(); DateTime last;
     public MtStrip() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); TabStop = false;
@@ -435,7 +435,7 @@ public class MtStrip : Control {
         if (MtLook.Now == MtSkin.Molten || MtLook.Now == MtSkin.Aurora) for (int i = 2; i > 0; i--) TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(x + (i == 2 ? 1 : 0), (int)(14 * k) + i, w, (int)(40 * k)), MtLook.Now.Lo, how);
         TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(x, (int)(14 * k), w, (int)(40 * k)), MtLook.Now.Text, how);
         TextRenderer.DrawText(e.Graphics, Place, Small, new Rectangle(x + 1, (int)(50 * k), w, (int)(20 * k)), MtLook.Now.Secondary, how);
-        TextRenderer.DrawText(e.Graphics, Version, Small, new Rectangle(Width - (int)(200 * k), (int)(57 * k), (int)(174 * k), (int)(18 * k)), MtLook.Now.Secondary, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(e.Graphics, Version, Small, new Rectangle(Width - (int)(200 * k), Math.Max(Low, (int)(57 * k)), (int)(174 * k), (int)(18 * k)), MtLook.Now.Secondary, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
     }
 }
 
@@ -539,7 +539,7 @@ function Set-Look([string]$id) {
     foreach ($b in @(@($progress, 6, 12), @($miniBar, 6, 14))) {
         $h = [int]($(if ($on) { $b[2] } else { $b[1] }) * $script:LookScale); if ($b[0].Height -ne $h) { $b[0].Top += [int](($b[0].Height - $h) / 2); $b[0].Height = $h }
     }
-    $strip.TextRight = $btnSort.Left - 14; $strip.Visible = $on; $strip.SendToBack(); Show-Readout
+    $strip.TextRight = $btnSort.Left - 14; $strip.Low = $btnSettings.Bottom + 2; $strip.Visible = $on; $strip.SendToBack(); Show-Readout
     foreach ($m in $menu, $menuLook.DropDown) { if ($on) { $m.Renderer = New-Object MtMenuPaint } else { $m.RenderMode = 'ManagerRenderMode' } }
     [MtLook]::Moving = $script:LookMotion; $strip.Restart(); $form.Invalidate($true)
     try { Show-OtherLine } catch { }   # it stands on the picture at the top
