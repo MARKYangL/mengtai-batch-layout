@@ -228,16 +228,9 @@ function Get-TitleZoom { if ($script:Scale -le 1.3) { return 2.0 } else { return
 function Read-LayoutTitle {
     $h = Assert-LayoutReady
     $img = Get-WindowImage $h (Get-LayoutRegion 'Title') 'Screen'
-    try {
-        $text = Read-ImageText $img (Get-TitleZoom)
-        $r = ConvertFrom-TitleText $text
-        $r.Text = $text
-        # Only numbers can stand there, so their shapes say more than a recognized text with letters in it.
-        if (-not $r.Exact -and -not $r.Success) {
-            $d = Read-TitleDigits $img
-            if ($null -ne $d.Images) { $r.Images = $d.Images; $r.Copies = $d.Copies; $r.Exact = $true }
-        }
-    } finally { $img.Dispose() }
+    try { $text = Read-ImageText $img (Get-TitleZoom) } finally { $img.Dispose() }
+    $r = ConvertFrom-TitleText $text
+    $r.Text = $text
     # Real window text, where Mengtai gives it, is never misread.
     if (-not $r.Exact) {
         $own = ConvertFrom-TitleText ([MtWin]::Caption($h))
