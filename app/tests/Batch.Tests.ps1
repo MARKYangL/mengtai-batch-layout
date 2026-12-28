@@ -26,6 +26,7 @@ function Set-Progress { }; function Show-Mini { }; function Update-SuggestedName
 function Set-GridLocks { }; function Open-GroupsOf { }
 function Get-SentLog { return @{} }; function Add-SentLog($p) { if (Test-Fails 'log') { throw '磁盘满了' }; $script:Did += "记录$(Split-Path -Leaf $p)" }
 function Get-DtpDocName { return $script:Doc }; function Get-DayFolder { return (Join-Path (Join-Path $TestDrive '当天打印文件') '12.26') }
+function Get-AutoDayFolder { return (Get-DayFolder) }; function Confirm-SaveTo { return $script:SaveDay }
 function Confirm-PrintFolder { return $true }
 # What the look at the layout files found: folder number -> @(kind, text, twin).
 function Wait-LaidScan {
@@ -37,7 +38,7 @@ function Set-LayoutBaseline { }; function Save-LayoutSettings { }; function Writ
 function Test-StopRequested { return $false }
 function Read-LayoutTitle { return @{ Images = 0; Exact = $true; Text = '' } }
 function Start-Sleep { }
-function Save-DtpDocument($p) { $script:Did += '存tpf'; $script:SavedAs = [IO.Path]::GetFileNameWithoutExtension($p) }
+function Save-DtpDocument($p) { $script:Did += '存tpf'; $script:SavedAs = [IO.Path]::GetFileNameWithoutExtension($p); $script:SavedIn = Split-Path -Parent $p }
 function Export-DtpPrintFile($p) { $script:Did += '出prn' }
 # Each step takes its next result from $script:Fail (step name -> list of $true = fails).
 function Test-Fails($step) { $l = @($script:Fail[$step]); if ($l.Count -eq 0) { return $false }; $script:Fail[$step] = @($l | Select-Object -Skip 1); return [bool]$l[0] }
@@ -63,7 +64,7 @@ function Start-TestBatch([hashtable]$fail, [string[]]$answers, [int]$folders = 2
     $script:cmbMethod = @{ SelectedIndex = 0 }
     $script:form = New-Object PSObject -Property @{ WindowState = '' }; $script:form | Add-Member ScriptMethod Activate { }
     $script:mini = New-Object PSObject; $script:mini | Add-Member ScriptMethod Hide { }
-    $script:LastSuggested = $null
+    $script:LastSuggested = $null; $script:SaveDay = Get-DayFolder; $script:SavedIn = ''
     $script:Groups = @()
     . $before
     Start-Batch
@@ -147,6 +148,24 @@ Describe '整批：不顺的时候 3' {
         Mock Test-OcrLanguage { @('en-US') }
         Start-TestBatch @{} @() | Should Be ''
         ($script:Asked[0] -like '*中文*') | Should Be $true
+    }
+}
+
+Describe '整批：存到哪个文件夹' {
+    It '自己选的文件夹：存在那里，核对表还在当天打印文件里' {
+        $vip = Join-Path $TestDrive 'VIP'
+        Start-TestBatch @{} @() 1 @{} '' { $script:SaveDay = $vip } | Should Match '存tpf 出prn$'
+        $script:SavedIn | Should Be $vip; Test-Path -LiteralPath $vip | Should Be $true
+        @(Get-ChildItem -LiteralPath (Get-ReportFolder)).Count | Should Not Be 0; Get-ReportFolder | Should Match '当天打印文件\\核对表|当天打印文件/核对表'
+    }
+    It '排到半夜过了 12 点：还是存在开始时的文件夹' {
+        $first = Join-Path $TestDrive '12.26'
+        Start-TestBatch @{} @() 1 @{} '' { $script:SaveDay = $first; Mock Get-DayFolder { Join-Path $TestDrive '12.27' } } | Should Match '存tpf'
+        $script:SavedIn | Should Be $first
+    }
+    It '没定下来：不开始，什么都不发送' { Start-TestBatch @{} @() 1 @{} '' { $script:SaveDay = '' } | Should Be ''; $script:lblStatus.Text | Should Match '没有开始' }
+    It '两个自动存的开关都关了：不用问存到哪' {
+        Start-TestBatch @{} @() 1 @{} '' { $script:SaveDay = ''; $script:chkTpf.Checked = $false; $script:chkPrn.Checked = $false } | Should Be '放 发送 记录1 清空'
     }
 }
 

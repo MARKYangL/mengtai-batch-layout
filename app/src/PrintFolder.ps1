@@ -162,7 +162,9 @@ function Set-PrintFolder([string]$path) {
 
 function Request-PrintFolder {
     $script:FolderAsked = $true
-    $p = Show-FolderChoice $script:FolderFound $script:FolderGone
+    # None on this PC: straight to picking or making one.
+    if (@($script:FolderFound).Count -eq 0 -and -not $script:FolderGone) { $p = Show-FolderPicker 'base' ([Environment]::GetFolderPath('Desktop')) '当天打印文件' }
+    else { $p = Show-FolderChoice $script:FolderFound $script:FolderGone }
     if ($p) { try { Set-PrintFolder $p } catch { Show-Info "这个文件夹用不了：$p`n$($_.Exception.Message)" } }
 }
 
@@ -198,12 +200,15 @@ function Confirm-PrintFolder {
     if ($script:FolderState -eq 'settled') { Start-FolderCheck $script:PrintFolder }   # still there?
     elseif ($script:FolderState -eq 'found' -and $script:FolderGone) { Start-FolderCheck $script:FolderGone }   # back again?
     elseif (-not $script:FolderState) { Start-PrintFolder }
+    Wait-PrintFolder
+    if ($script:FolderState -eq 'found') { Request-PrintFolder }
+    return ($script:FolderState -eq 'settled')
+}
+function Wait-PrintFolder {
     while ($script:FolderState -in 'checking', 'searching') {
         Step-PrintFolder
         if ($script:FolderState -in 'checking', 'searching') { Wait-ForFolder }
     }
-    if ($script:FolderState -eq 'found') { Request-PrintFolder }
-    return ($script:FolderState -eq 'settled')
 }
 function Wait-ForFolder { Start-Sleep -Milliseconds 50 }   # Main.ps1 keeps its window alive here
 

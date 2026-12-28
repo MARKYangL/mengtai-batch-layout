@@ -18,6 +18,7 @@ function Get-DefaultPrintFolder { return (Join-Path $script:Desk '当天打印�
 function Get-SearchPlaces { return @{ Near = @($script:Desk); Drives = @((Join-Path $script:Pc 'C'), $script:DriveD); Depths = @(6, 6) } }
 function Get-DesktopLinks { return $script:Links }
 function Show-FolderChoice($items, [string]$gone) { $script:Questions += , @{ Paths = @($items | ForEach-Object { $_.Path }); Gone = $gone }; return $script:Choice }
+function Show-FolderPicker([string]$mode, [string]$start, [string]$name) { $script:Questions += , @{ Mode = $mode; Name = $name }; return $script:Choice }
 function Show-Info($t) { $script:Told += $t }
 function Show-PrintFolder { $script:Shown++ }
 function Wait-Search { $n = 0; while ($script:FolderState -in 'checking', 'searching' -and $n -lt 200) { Invoke-FolderTick $true; Start-Sleep -Milliseconds 20; $n++ } }
@@ -68,6 +69,7 @@ Describe '一个都没有时' {
     It '开始排版前才问；同意新建后才建，然后可以开始' {
         Reset-Pc; Open-Tool; $script:Choice = Get-DefaultPrintFolder
         Confirm-PrintFolder | Should Be $true; $script:Questions.Count | Should Be 1; Test-Path -LiteralPath (Get-DefaultPrintFolder) | Should Be $true
+        $script:Questions[0].Mode | Should Be 'base'; $script:Questions[0].Name | Should Be '当天打印文件'   # straight to picking or making one, no question first
     }
     It '取消：不开始排版，什么都不建' { Reset-Pc; Open-Tool; Confirm-PrintFolder | Should Be $false; Test-Path -LiteralPath (Get-DefaultPrintFolder) | Should Be $false }
 }
