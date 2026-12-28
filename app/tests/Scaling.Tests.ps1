@@ -41,6 +41,7 @@ public static class MtWin {
 . (Join-Path $PSScriptRoot '..\src\ImageCheck.ps1')
 $locate = Join-Path $PSScriptRoot '..\src\Locate.ps1'
 if (Test-Path -LiteralPath $locate) { . $locate }
+. (Join-Path $PSScriptRoot '..\src\Digits.ps1')
 . (Join-Path $PSScriptRoot '..\src\Driver.ps1')
 . (Join-Path $PSScriptRoot '..\src\Steps.ps1')
 function Write-RunLog($text) { }
@@ -52,7 +53,7 @@ function New-FakePc([double]$scale, [int]$header = 37, [int]$rows = 5, [double]$
     [MtWin]::Screen = @(0, 0, 3840, 2100); [MtWin]::StolenFocus = 0; [MtWin]::Title = ''; [MtWin]::List = -1; [MtWin]::Covered = $false
     $script:StopRequested = $false; $script:Toolbar = $null
     $script:Pc = @{ Log = @(); AfterSend = ''; Flash = 0; DropAdds = 0; S = $scale; Header = $header; Rows = $rows; Selected = $false; Sent = 0; Deleted = 0; WrongDelete = 0; Missed = @()
-        Texts = $null; TextAt = 0; HasToolbar = $true; ToolbarAfter = 0; RedGrey = $false; SystemScale = $(if ($systemScale) { $systemScale } else { $scale }) }
+        Texts = $null; TextAt = 0; Title = ''; HasToolbar = $true; ToolbarAfter = 0; RedGrey = $false; SystemScale = $(if ($systemScale) { $systemScale } else { $scale }) }
     [MtWin]::X = 300; [MtWin]::Y = 100
     [MtWin]::W = [int](704 * $scale); [MtWin]::H = [int](566 * $scale)
     [MtWin]::Clicks.Clear()
@@ -76,7 +77,12 @@ function New-FakePicture {
     # window icon: pale green, must not be mistaken for the green plus
     $pale = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(170, 205, 130)), 2
     $g.DrawRectangle($pale, 8, 6, 18, 18)
-    $g.FillRectangle($black, 40, 11, 230, 2); $g.FillRectangle($black, 40, 17, 230, 2)
+    if ($Pc.Title) {   # a readable title, drawn in the points of the screen like the real one
+        $g.ResetTransform(); $g.TextRenderingHint = 'ClearTypeGridFit'
+        $f = New-Object System.Drawing.Font $script:TitleFont, ([single][Math]::Round(12 * $s)), ([System.Drawing.FontStyle]::Regular), ([System.Drawing.GraphicsUnit]::Pixel)
+        $g.DrawString($Pc.Title, $f, $black, ([single](36 * $s)), ([single](6 * $s)), [System.Drawing.StringFormat]::GenericTypographic)
+        $f.Dispose(); $g.ScaleTransform($s, $s)
+    } else { $g.FillRectangle($black, 40, 11, 230, 2); $g.FillRectangle($black, 40, 17, 230, 2) }
     if ($Pc.HasToolbar) {
         $g.FillRectangle($blue, 0, 32, 262, 42)
         $green = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(60, 140, 0))
@@ -133,6 +139,10 @@ function Read-ImageText($bmp, [double]$zoom = 2, [switch]$contrast) {
     if ($Pc.Rows -eq 0) { return '' }
     return "蒙泰自动排版系统 (总图片数:$($Pc.Rows) 总份数:$($Pc.Rows))"
 }
+$script:TitleFont = @('Microsoft YaHei UI', 'Microsoft YaHei', 'SimSun', 'Noto Sans CJK SC', 'WenQuanYi Zen Hei' | Where-Object { try { [void](New-Object System.Drawing.FontFamily $_); $true } catch { $false } })[0]
+$script:DigitFonts = @($script:DigitFonts + $script:TitleFont | Select-Object -Unique)
+${function:Save-CountPictureReal} = ${function:Save-CountPicture}
+function Save-CountPicture { $script:SavedPictures++; return 'test' }
 function Save-ProblemPicture($bmp) { $script:SavedPictures++; return 'test' }
 function Invoke-FileDrop([string[]]$paths, [IntPtr]$target, [System.Drawing.Point]$relPoint, [System.Drawing.Point]$from) {
     $Pc.LastDrop = @($relPoint.X, $relPoint.Y, $from.X, $from.Y)
@@ -260,6 +270,52 @@ Describe '核对数量' {
         New-FakePc 1.0 37 5; Set-LayoutBaseline
         $Pc.Texts = @((T 'IO9'))
         (Wait-LayoutCount 110 300).State | Should Be 'differs'
+    }
+}
+
+Describe '数字按样子认' {
+    function T($n) { return "蒙泰自动排版系统 (总图片数:$n 总份数:$n)" }
+    foreach ($s in 1.0, 1.25, 1.5, 2.0) {
+        It "缩放 $([int]($s * 100))%：文字识别把 44、100 读成字母也能对上" {
+            foreach ($n in 44, 100) {
+                New-FakePc $s 37 5; Set-LayoutBaseline
+                $Pc.Title = (T $n); $Pc.Texts = @((T 'AA'))
+                $r = Wait-LayoutCount $n 300
+                "$($r.State) $($r.Images) $($r.Copies)" | Should Be "match $n $n"
+            }
+        }
+    }
+    It '真的少一个：报不一样，存一张图' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Title = (T 43); $Pc.Texts = @((T 'AA'))
+        $r = Wait-LayoutCount 44 300
+        "$($r.State) $($r.Images) $($r.Picture) $($script:SavedPictures)" | Should Be 'differs 43 test 1'
+    }
+    It '两种认法说的不一样：不算对上，让人看一眼' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Title = (T 43); $Pc.Texts = @((T '44'))
+        $r = Wait-LayoutCount 44 300
+        "$($r.State) $($r.Images)" | Should Be 'unclear '
+    }
+    It '文件一张张进来：等到数对了才算' {
+        New-FakePc 1.0 37 5; Set-LayoutBaseline
+        $Pc.Title = (T 43); $Pc.Texts = @((T 'AA')); $script:Looks = 0
+        Mock Read-LayoutDigits { $script:Looks++; @{ Images = 40 + $script:Looks; Copies = $null; Seen = $true; Text = '' } }
+        "$((Wait-LayoutCount 44 20000).State) $($script:Looks)" | Should Be 'match 4'
+    }
+    It '停住时存的图：最新的在最上面，存多了不会一直变大' {
+        New-FakePc 1.25 37 5; Set-LayoutBaseline; $Pc.Title = (T 44)
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('count_' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            $high = @(1..16 | ForEach-Object {
+                $name = Save-CountPictureReal 44 'unclear' '识别到的字' '认数字' $dir
+                $b = New-Object System.Drawing.Bitmap (Join-Path $dir $name); $b.Height; $b.Dispose()
+            })
+            ($high[1] -gt $high[0]) | Should Be $true
+            $high[15] | Should Be $high[14]
+            @(Get-ChildItem -LiteralPath $dir).Count | Should Be 1
+        } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
 }
 
