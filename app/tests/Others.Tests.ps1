@@ -43,6 +43,7 @@ Describe '和网页算得一样' {
     It '认得末尾 6 位随机数的包名' {
         [MtShare]::IsPack((Ord 29 111111)) | Should Be $true; [MtShare]::IsPack('GOFO-29，九组-111111') | Should Be $true
         [MtShare]::IsPack('CBS-1，红组【店 20261228】') | Should Be $false; [MtShare]::IsPack('GOFO-29，九组') | Should Be $false
+        [MtShare]::PlanName((Ord 29 111111)) | Should Be 'GOFO-29，九组多件-2件'; [MtShare]::PlanName('GOFO-29，九组【某】') | Should Be 'GOFO-29，九组'
     }
 }
 
@@ -56,7 +57,7 @@ Describe '一张张对' {
     It '这边的图后来又存过：说出来' { $o = See (Ord 29 111111) @((Pic 1), (Pic 2)) $after; $o.Kind | Should Be 'full'; $o.Newer | Should Be $true; (Get-OtherText $o $saved) -like '1号机排过*，这边的图比它新：*' | Should Be $true }
     It '两台电脑各下各的，包名末尾不一样：靠图名里的单号照样认得，写明不是同一个包' { $o = See (Ord 29 999999) @((Pic 1), (Pic 2)); $o.Kind | Should Be 'full'; $o.OtherPack | Should Be $true; (Get-OtherText $o $saved) -like '*那边是另一次打的包*' | Should Be $true; (See (Ord 29 111111) @((Pic 1), (Pic 2))).OtherPack | Should Be $false }
     It '少一张：只排过一部分' { $o = See (Ord 39 111112) @((Pic 3), (Pic 4)); $o.Kind | Should Be 'part'; $o.Hits | Should Be 1; (Get-OtherText $o $saved) -like '*只排过 1/2 张*' | Should Be $true }
-    It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张' | Should Be $true }
+    It '只在「故障」文件里：不算排过' { $o = See (Ord 49 111113) @((Pic 5)); $o.Kind | Should Be 'part'; $o.Odd | Should Be $true; (Get-OtherText $o $saved) -like '*「7 故障 九组 49」里有 1/1 张*' | Should Be $true }
     It '两张在平常的文件里、一张只在「故障」里：不写成 3/3' {
         $o = See (Ord 29 111111) @((Pic 1), (Pic 2), (Pic 5)); $o.Kind | Should Be 'part'; (Get-OtherText $o $saved) -like '1号机只排过 2/3 张*，还有 1 张只在补图、重打这类文件里：*' | Should Be $true
     }
@@ -88,11 +89,10 @@ Describe '合到这台的标记里' {
     foreach ($c in @(@('none', $full, 'other'), @('none', $newer, 'othernew'), @('none', $pack, 'othernew'), @('none', $part, 'part'), @('part', $full, 'other'), @('changed', $full, 'other'), @('changed', $newer, 'changed'), @('again', $part, 'again'), @('done', $full, 'done'), @('sent', $full, 'sent'), @('twin', $part, 'twin'))) {
         It "这台 $($c[0])，别的机器 $($c[1].Kind)$(if ($c[1].Newer) { '（这边更新）' })：$($c[2])" { (Join-OtherState @{ Kind = $c[0]; Text = 'x' } $c[1] $saved).Kind | Should Be $c[2] }
     }
-    # Two folders of the same order in the list, the first one stands for both as long as nobody has laid it out.
-    foreach ($c in @(@('前一份那边排过，后一份是另一次打的包', $pack, $full, 'othernew'), @('后一份的图比那边新', $newer, $full, 'othernew'), @('那边排的就是后一份', $full, $pack, 'twin'), @('旧记录只认得前一份', $null, $full, 'othernew'), @('那边都没排全', $part, $part, 'twin'), @('那边都没有', $null, $null, 'twin'))) {
-        It "重复的两份，$($c[0])：$($c[3])" {
-            $s = Join-OtherState @{ Kind = 'twin'; Text = '重复，和「x」一样' } $c[1] $saved $c[2]; $s.Kind | Should Be $c[3]
-            if ($c[3] -eq 'othernew') { $s.Text -like '1号机排过*；重复，和「x」一样，都勾上会排两遍' | Should Be $true; Test-LaidTick 'ok' $s.Kind | Should Be $true }
+    foreach ($c in @(@('在别的单里', (See 'GOFO-30，九组多件-3件-111111【某某仓库】' @((Pic 1), (Pic 2))), '*不过是在别的单里*'), @('这边是补图', (See '补图\GOFO-29，九组多件-2件-111111【某某仓库】' @((Pic 1), (Pic 2))), '*这边像是补图*'))) {
+        It "图都排过，但$($c[0])：看一眼再照排，不会被跳过" {
+            $s = Join-OtherState $none $c[1] $saved; $s.Kind | Should Be 'maybe'; $s.Text -like $c[2] | Should Be $true
+            (Get-LaidQuestions @([PSCustomObject]@{ Path = 'a'; LaidKind = $s.Kind })).Unsure.Count | Should Be 1
         }
     }
     It '没连、没对上：原样' { (Join-OtherState $none $null $saved).Text | Should Be ''; (Join-OtherState @{ Kind = 'part'; Text = 'y' } (See 'a' @('b.psd')) $saved).Text | Should Be 'y' }
@@ -100,6 +100,49 @@ Describe '合到这台的标记里' {
     It '开始前问：排全的可以跳过，排了一部分的回去看' {
         $q = Get-LaidQuestions @([PSCustomObject]@{ Path = 'a'; LaidKind = 'other' }, [PSCustomObject]@{ Path = 'b'; LaidKind = 'othernew' }, [PSCustomObject]@{ Path = 'c'; LaidKind = 'part' }, [PSCustomObject]@{ Path = 'd'; LaidKind = 'none' })
         ($q.Again | ForEach-Object { $_.Path }) -join '' | Should Be 'ab'; ($q.Unsure | ForEach-Object { $_.Path }) -join '' | Should Be 'c'
+    }
+}
+
+# Copies of one order in the list: letter -> @(what the other machines have of it, hours its pictures are newer, pictures).
+# Returns what became of each: letter:kind, and * for the ones that get a tick by themselves.
+function Copies($set, [string]$dir = 'C:\x', [hashtable]$elsewhere = @{}) {
+    $folders = @(); $marks = @{}; $others = @{}; $local = @{}; $first = ''
+    foreach ($k in @($set.Keys)) {
+        $p = Join-Path $(if ($elsewhere[$k]) { $elsewhere[$k] } else { $dir }) $k; if (-not $first) { $first = $p }
+        $folders += [PSCustomObject]@{ Path = $p }; $n = $set[$k][2]; if (-not $n) { $n = 2 }; $isTwin = ($p -ne $first)
+        $marks[$p] = [PSCustomObject]@{ Kind = 'none'; Twin = $(if ($isTwin) { $first } else { '' }); TwinCount = $(if ($isTwin) { $n } else { 0 }); Total = $n; Newest = $saved.AddHours($set[$k][1]) }
+        if ($set[$k][0]) { $others[$p] = $set[$k][0] }
+        $local[$p] = $(if ($isTwin) { @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $first)」一样" } } else { @{ Kind = 'none'; Text = '' } })
+    }
+    $script:Joined = Join-OtherStates $folders $marks $others $local $saved
+    return (@($folders | ForEach-Object { $s = $script:Joined[$_.Path]; "$(Split-Path -Leaf $_.Path):$($s.Kind)$(if (Test-LaidTick 'ok' $s.Kind) { '*' })" }) -join ' ')
+}
+Describe '列表里有几份一样的单' {
+    New-Hub; [void](Look)
+    $own = See (Ord 29 111111) @((Pic 1), (Pic 2)); $pack = See (Ord 29 999999) @((Pic 1), (Pic 2)); $newer = See (Ord 29 999999) @((Pic 1), (Pic 2)) $after; $part = See (Ord 39 111112) @((Pic 3), (Pic 4))
+    foreach ($c in @(
+        @('那边排了旧的，又下了一份新的：只勾新的', [ordered]@{ a = @($own, -1); b = @($newer, 3) }, 'a:twin b:othernew*'),
+        @('旧的一份、新的两份：只勾最新的一份', [ordered]@{ a = @($own, -1); b = @($newer, 3); c = @($newer, 5) }, 'a:twin b:twin c:othernew*'),
+        @('最新的排在中间', [ordered]@{ a = @($own, -1); b = @($newer, 5); c = @($newer, 3) }, 'a:twin b:othernew* c:twin'),
+        @('那边排的就是最新的那份', [ordered]@{ a = @($pack, -3); b = @($own, -1) }, 'a:twin b:other*'),
+        @('旧记录只认得第一份的包', [ordered]@{ a = @($own, -1); b = @($null, 3) }, 'a:twin b:othernew*'),
+        @('后一份只是一部分：两个都勾着，开始前问', [ordered]@{ a = @($own, -1, 2); b = @($newer, 3, 1) }, 'a:other* b:othernew*'),
+        @('那边没排全：还是第一份代表', [ordered]@{ a = @($part, -1); b = @($part, 3) }, 'a:part* b:twin'),
+        @('那边都没有', [ordered]@{ a = @($null, -1); b = @($null, 3) }, 'a:none* b:twin'))) {
+        It "$($c[0])" { Copies $c[1] | Should Be $c[2] }
+    }
+    It '分不清哪份新：只勾一份，写出来' { Copies ([ordered]@{ a = @($own, 3); b = @($newer, 3) }) | Should Be 'a:twin b:othernew*'; $script:Joined[(Join-Path 'C:\x' 'b')].Text -like '*一样的有 2 份，分不清哪份新，只勾这份' | Should Be $true }
+    It '没勾的那份自己打上勾：开始前也问' {
+        [void](Copies ([ordered]@{ a = @($own, -1); b = @($newer, 3) })); $p = Join-Path 'C:\x' 'a'
+        (Get-LaidQuestions @([PSCustomObject]@{ Path = $p; LaidKind = 'twin'; LaidTwin = $script:Joined[$p].Twin; Group = $null; LaidMark = $null })).Again.Count | Should Be 1
+    }
+    . (Join-Path $PSScriptRoot '..\src\Groups.ps1')
+    It '两份在不同的组：勾了哪个组都不会漏，两个组都勾只勾新的' {
+        [void](Copies ([ordered]@{ a = @($own, -1); b = @($newer, 3) }) 'C:\x\一' @{ b = 'C:\x\二' }); $a = $script:Joined[(Join-Path 'C:\x\一' 'a')]; $b = $script:Joined[(Join-Path 'C:\x\二' 'b')]; $a.Text -like '「二」里也有一份，那份更新*' | Should Be $true
+        $fa = [PSCustomObject]@{ Path = (Join-Path 'C:\x\一' 'a'); Status = 'ok'; LaidKind = $a.Kind; Wanted = $true; Touched = $false; Group = @{ Label = '一' } }; $fb = [PSCustomObject]@{ Status = 'ok'; LaidKind = $b.Kind; Wanted = $true; Touched = $false; Group = @{ Label = '二' } }
+        Test-GroupTick $fa $fb $false | Should Be $false; Test-GroupTick $fb $null $false | Should Be $true
+        $fb.Wanted = $false; Test-GroupTick $fa $fb $false | Should Be $true
+        $fb.Wanted = $true; $fb.Touched = $true; Test-GroupTick $fa $fb $false | Should Be $true
     }
 }
 

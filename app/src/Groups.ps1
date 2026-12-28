@@ -96,7 +96,8 @@ function Test-GroupTick($f, $twin, [bool]$twinTicked) {
     if (-not $f.Wanted) { return $false }
     if (Test-LaidTick $f.Status $f.LaidKind) { return $true }
     if ($f.LaidKind -ne 'twin' -or $f.Status -notin 'ok', 'warn' -or $null -eq $twin -or $twin.Group.Label -eq $f.Group.Label) { return $false }
-    return -not ($twinTicked -or $twin.LaidKind -in 'done', 'sent')
+    # With copies another machine has laid out, the twin can stand further down and gets its tick only after this one (Join-OtherStates).
+    return -not ($twinTicked -or $twin.LaidKind -in 'done', 'sent' -or ($script:OtherCopies -and $script:OtherCopies[$f.Path] -and $twin.Wanted -and -not $twin.Touched -and (Test-LaidTick $twin.Status $twin.LaidKind)))
 }
 
 # What the row of a group says about its orders ($rows).
