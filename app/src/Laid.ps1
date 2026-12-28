@@ -307,7 +307,7 @@ function Get-LaidQuestions($folders) {
     $picked = @{}; foreach ($f in $folders) { $picked[$f.Path] = $true }
     foreach ($f in $folders) {
         if ($f.LaidKind -in 'done', 'sent', 'again', 'other', 'othernew') { $again += $f }   # other, othernew: on another machine, see Others.ps1
-        elseif ($f.LaidKind -eq 'twin') { if ($picked.ContainsKey($f.LaidTwin) -or ($f.Group -and $f.LaidMark.Kind -eq 'again')) { $again += $f } }   # only one of the two is ticked: fine
+        elseif ($f.LaidKind -eq 'twin') { if ($picked.ContainsKey($f.LaidTwin) -or ($f.Group -and $f.LaidMark.Kind -eq 'again') -or ($script:OtherCopies -and $script:OtherCopies[$f.Path])) { $again += $f } }   # only one of the two is ticked: fine
         elseif ($f.LaidKind -in 'part', 'changed', 'maybe') { $unsure += $f }
     }
     return @{ Again = $again; Unsure = $unsure }

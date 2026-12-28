@@ -510,13 +510,14 @@ function Set-LaidMark($row, $state, [string]$twin) {
 # The result of a look at the layout files. $tick: also sets the ticks nobody has touched.
 function Show-LaidMarks([bool]$tick) {
     $scan = $script:LaidScan; $sent = Get-SentLog; $now = Get-Date; $others = Get-OtherMarks $script:Folders $scan
-    $marks = @{}; foreach ($m in $scan.Marks) { $marks[$m.Folder] = $m }
+    $marks = @{}; $states = @{}; foreach ($m in $scan.Marks) { $marks[$m.Folder] = $m; $states[$m.Folder] = Get-LaidState $m $sent[$m.Folder] $scan.Complete $now }
+    if ($others.Count) { try { $states = Join-OtherStates $script:Folders $marks $others $states $now } catch { } } else { $script:OtherCopies = @{} }
     $script:Marking = $true
     try {
         foreach ($row in Get-OrderRows) {
             $f = $row.Tag; $m = $marks[$f.Path]
             if ($null -eq $m) { continue }
-            Set-LaidMark $row (Join-OtherState (Get-LaidState $m $sent[$f.Path] $scan.Complete $now) $others[$f.Path] $now $(if ($m.Twin) { $others[$m.Twin] })) $m.Twin
+            $s = $states[$f.Path]; Set-LaidMark $row $s $(if ($null -ne $s.Twin) { $s.Twin } else { $m.Twin })
             $f | Add-Member -NotePropertyName LaidMark -NotePropertyValue $m -Force
         }
     } finally { $script:Marking = $false }
@@ -972,7 +973,7 @@ function Select-Rows([scriptblock]$want) {
 $lnkAll.Add_LinkClicked({ Select-Rows { param($r) $true } })
 $lnkNone.Add_LinkClicked({ Select-Rows { param($r) $false } })
 $lnkUnsent.Add_LinkClicked({
-    Select-Rows { param($r) (Test-LaidTick $r.Tag.Status $r.Tag.LaidKind) -and $r.Tag.LaidKind -ne 'other' }
+    Select-NotLaid
 })
 $btnStart.Add_Click({
     if ($script:Busy) { return }

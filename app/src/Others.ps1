@@ -35,7 +35,9 @@ public class MtOther {
     public int Hits, Good;                       // part: how many pictures; Good: of these in ordinary files, not only again
     public bool Exact = true;                    // compared picture by picture; false: only name and count
     public bool Newer;                           // a picture here was written after that .tpf was saved
-    public bool OtherPack;                       // the same order pieces, but out of another pack: this one may be corrected
+    public bool OtherPack;                       // the same plan, but another pack: two PCs that download one plan always get two
+    public bool OtherPlan;                       // the pictures lay in a folder with the name of another plan there
+    public bool Reprint;                         // the folder here is for 补图, 故障 and the like
     public bool Odd;                             // only in files for 补图, 故障 and the like, or in one that does not count
     public string[] Machines = new string[0], Files = new string[0];   // best first
     public DateTime Time;                        // when the best file was saved
@@ -302,6 +304,17 @@ public class MtShare {
         return d >= 6 && d < s.Length && s[s.Length - 1 - d] == '-';
     }
 
+    // GOFO-8，八组多件-2件: without the number of the pack and the warehouse.
+    public static string PlanName(string folder) {
+        int e = folder.IndexOf('【'); string s = (e < 0 ? folder : folder.Substring(0, e)).TrimEnd();
+        return IsPack(folder) ? s.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9').TrimEnd('-') : s;
+    }
+    // Pictures that are printed again on purpose lie in folders that say so, themselves or one or two levels up.
+    static bool ForReprint(string folder) {
+        for (int i = 0; i < 3 && folder != ""; i++, folder = Parent(folder)) foreach (var t in OddTags) if (Leaf(folder).Contains(t)) return true;
+        return false;
+    }
+
     // ---------- comparing ----------
     // Files of this PC (same name, saved at the same moment) are left to Laid.ps1. It knows more about them.
     static List<MachineRec> Records(string[] names, DateTime[] times) {
@@ -337,7 +350,7 @@ public class MtShare {
         var marks = new MtOther[folders.Length];
         for (int i = 0; i < folders.Length; i++) {
             var pics = own[folders[i]]; string leaf = Leaf(folders[i]); bool pack = IsPack(leaf);
-            var m = marks[i] = new MtOther { Folder = folders[i], Total = pics.Count }; if (m.Total == 0) continue;
+            var m = marks[i] = new MtOther { Folder = folders[i], Total = pics.Count, Reprint = ForReprint(folders[i]) }; if (m.Total == 0) continue;
             int good = 0, odd = 0; var count = new Dictionary<TpfRec, int>(); DateTime oldest = DateTime.MaxValue;
             foreach (var p in pics) {
                 List<Batch> hits; Batch best = null; if (!byPic.TryGetValue(PicId(p), out hits)) continue;
@@ -350,14 +363,14 @@ public class MtShare {
                 if (best == null) continue;
                 if (best.File.Odd) odd++; else good++;
                 if (best.File.Time < oldest) oldest = best.File.Time;
-                if (!Same(best.Folder, leaf)) m.OtherPack = true;
+                if (!Same(best.Folder, leaf)) { if (Same(PlanName(best.Folder), PlanName(leaf))) m.OtherPack = true; else m.OtherPlan = true; }
                 int c; count.TryGetValue(best.File, out c); count[best.File] = c + 1;
             }
             List<Batch> old; Batch by = null;
             if (good < m.Total && pack && byFolder.TryGetValue(leaf, out old)) {
                 foreach (var b in old) if (by == null || Rank(b, m.Total) > Rank(by, m.Total) || Rank(b, m.Total) == Rank(by, m.Total) && b.File.Time > by.File.Time) by = b;
                 if (Rank(by, m.Total) == 2 || by.Count > good + odd && !(by.File.Odd && good > 0)) {
-                    m.Exact = false; m.OtherPack = false; count.Clear(); count[by.File] = by.Count; oldest = by.File.Time;
+                    m.Exact = false; m.OtherPack = m.OtherPlan = false; count.Clear(); count[by.File] = by.Count; oldest = by.File.Time;
                     if (by.File.Odd) { good = 0; odd = Math.Min(by.Count, m.Total); } else { good = Math.Min(by.Count, m.Total); odd = 0; }
                 }
             }
@@ -373,7 +386,7 @@ public class MtShare {
     }
     static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
     // An ordinary file before one for 补图 and the like, then this very pack before another one.
-    static int Worth(Batch b, string leaf) { return (b.File.Odd ? 0 : 2) + (Same(b.Folder, leaf) ? 1 : 0); }
+    static int Worth(Batch b, string leaf) { return (b.File.Odd ? 0 : 4) + (Same(b.Folder, leaf) ? 2 : Same(PlanName(b.Folder), PlanName(leaf)) ? 1 : 0); }
     // 2 the whole pack, 1 a part of it, 0 only again (补图, 故障...)
     static int Rank(Batch b, int total) { return b.File.Odd ? 0 : b.Count >= total ? 2 : 1; }
 
@@ -545,26 +558,62 @@ function Get-OtherText($o, [DateTime]$now) {
     $who = @($o.Machines | Select-Object -First 3) -join '、'; $at = Get-MomentText $o.Time $now; if ($at) { $at = "（$at）" }; $tpf = Get-TpfText $o.Files
     if ($o.Odd) { return "${who}只在「$tpf」里有 $($o.Hits)/$($o.Total) 张$at" }
     if ($o.Kind -eq 'part') { return "${who}只排过 $($o.Good)/$($o.Total) 张$at$(if ($o.Hits -gt $o.Good) { "，还有 $($o.Hits - $o.Good) 张只在补图、重打这类文件里" })：$tpf" }
+    if ($o.Reprint) { return "${who}排过这些图$at，这边像是补图，要补就照排：$tpf" }
+    if ($o.OtherPlan) { return "${who}排过这些图$at，不过是在别的单里：$tpf" }
     return "${who}排过$at$(if (-not $o.Exact) { '，按张数对的' })$(if ($o.Newer) { '，这边的图比它新' } elseif ($o.OtherPack) { '，那边是另一次打的包' })：$tpf"
 }
 
-# Both together. $state: from Get-LaidState (this PC). Kinds added here: other = every picture of this very pack is laid
-# out on another machine; othernew = the same order pieces, but from another pack, or a picture here was written later: it
-# may be corrected. Both stay ticked. Only「只选没排过的」leaves other out, never othernew.
-# $twin: what the other machines have of the folder this one is a copy of. When that one is laid out there, it no longer
-# stands for this one: this one is ticked and asked about, unless it is the very pack that was laid out.
-function Join-OtherState($state, $o, [DateTime]$now, $twin = $null) {
-    if ($state.Kind -eq 'twin') {
-        $full = $(if ($o -and $o.Kind -eq 'full') { $o } elseif ($twin -and $twin.Kind -eq 'full') { $twin } else { $null })
-        if ($null -eq $full -or ($full -eq $o -and -not $o.Newer -and -not $o.OtherPack)) { return $state }
-        return @{ Kind = 'othernew'; Text = "$(Get-OtherText $full $now)；$($state.Text)，都勾上会排两遍" }
-    }
-    if ($null -eq $o -or $o.Kind -eq 'none' -or $state.Kind -in 'done', 'sent') { return $state }
+# Both together, for one folder. $state: from Get-LaidState (this PC). The pictures decide, not the number of the pack:
+# two PCs that download the same plan get two packs. Kinds added here:
+#   other     every picture of this very pack is laid out on another machine, and none here was written later
+#   othernew  the same plan and every picture, but from another pack or written later here: nearly always just downloaded
+#             twice, now and then corrected. Nothing in the records tells which, so a person is asked.
+# Both stay ticked. Pictures laid out under another plan's name, or a folder for 补图 here: maybe, laid out as always
+# after a look. A second wave has other order numbers, so it is never found here at all.
+function Join-OtherState($state, $o, [DateTime]$now) {
+    if ($null -eq $o -or $o.Kind -eq 'none' -or $state.Kind -in 'done', 'sent', 'twin') { return $state }
     $text = Get-OtherText $o $now; if ($state.Text) { $text += "；这台$($state.Text)" }
     $kind = $state.Kind
-    if ($o.Kind -eq 'full') { if (-not ($o.Newer -and $kind -eq 'changed')) { $kind = $(if ($o.Newer -or $o.OtherPack) { 'othernew' } else { 'other' }) } }
-    elseif ($kind -eq 'none') { $kind = 'part' }
+    if ($o.Kind -ne 'full') { if ($kind -eq 'none') { $kind = 'part' } }
+    elseif ($kind -eq 'changed' -and ($o.Newer -or $o.OtherPlan -or $o.Reprint)) { }
+    elseif ($o.OtherPlan -or $o.Reprint) { $kind = 'maybe' }
+    else { $kind = $(if ($o.Newer -or $o.OtherPack) { 'othernew' } else { 'other' }) }
     return @{ Kind = $kind; Text = $text }
+}
+
+# The same for all folders of the list: path -> Kind, Text, Twin. $marks, $local: path -> MtMark and state of this PC.
+# Of several copies of one order Laid.ps1 lets the first stand for all. Once another machine has laid it out that may be
+# the old one, so then the newest copy stands for all: it alone is ticked, and asked about.
+$script:OtherCopies = @{}   # the copies it stands for; ticked by hand they are asked about too
+function Join-OtherStates($folders, $marks, $others, $local, [DateTime]$now) {
+    $out = @{}; $script:OtherCopies = @{}; $sets = @{}; $none = @{ Kind = 'none'; Text = '' }
+    foreach ($f in $folders) {
+        $p = $f.Path; $m = $marks[$p]; if ($null -eq $m) { continue }
+        $s = Join-OtherState $local[$p] $others[$p] $now; $out[$p] = @{ Kind = $s.Kind; Text = $s.Text; Twin = $m.Twin }
+        if ($local[$p].Kind -eq 'twin' -and $m.Kind -eq 'none') { $sets[$m.Twin] = @($sets[$m.Twin] | Where-Object { $_ }) + $p }
+    }
+    foreach ($root in @($sets.Keys)) {
+        $o = $others[$root]; if ($null -eq $o -or $o.Kind -ne 'full' -or $local[$root].Kind -ne 'none') { continue }
+        # What a copy is by itself. An old record only knows the pack of the first one: then this one is another pack.
+        $alone = { param($p) $x = $others[$p]; if ($x -and $x.Kind -eq 'full') { Join-OtherState $none $x $now } else { @{ Kind = 'othernew'; Text = "$(Get-OtherText $o $now)，那边是另一次打的包" } } }
+        $same = @($root)
+        foreach ($p in $sets[$root]) {
+            if ($marks[$p].Total -eq $marks[$root].Total) { $same += $p; continue }
+            $s = & $alone $p; $out[$p] = @{ Kind = $s.Kind; Text = "$($s.Text)；$($local[$p].Text)，都勾上会排两遍"; Twin = $root }   # only a part of the first one
+        }
+        if ($same.Count -lt 2) { continue }
+        $best = $root; foreach ($p in $same) { if ($marks[$p].Newest -ge $marks[$best].Newest) { $best = $p } }
+        $sure = @($same | Where-Object { $_ -ne $best -and ($marks[$best].Newest - $marks[$_].Newest).TotalSeconds -lt 60 }).Count -eq 0
+        $s = $(if ($best -eq $root) { $out[$root] } else { & $alone $best })
+        $out[$best] = @{ Kind = $s.Kind; Text = "$($s.Text)；一样的有 $($same.Count) 份，$(if ($sure) { '只勾最新的这份' } else { '分不清哪份新，只勾这份' })"; Twin = '' }
+        foreach ($p in $same) {
+            if ($p -eq $best) { continue }
+            $there = Split-Path -Parent $best
+            $t = $(if ($there -ne (Split-Path -Parent $p)) { "「$(Split-Path -Leaf $there)」里也有一份" } else { "重复，和「$(Split-Path -Leaf $best)」一样" })
+            $out[$p] = @{ Kind = 'twin'; Text = "$t$(if ($sure) { '，那份更新' })；别的机器排过"; Twin = $best }; $script:OtherCopies[$p] = $true
+        }
+    }
+    return $out
 }
 
 # ---------- how far the records can be trusted ----------

@@ -28,6 +28,17 @@ function Show-OtherWindow {
     Show-OtherMachines
 }
 
+#「只选没排过的」. An order that another machine laid out from another pack is neither ticked nor left out without a word:
+# it was nearly always just downloaded twice, but it may have been corrected.
+function Select-NotLaid {
+    if ($script:Running) { return }
+    $ask = @(Get-OrderRows | ForEach-Object { $_.Tag } | Where-Object { $_.LaidKind -eq 'othernew' -and (Test-LaidTick $_.Status $_.LaidKind) }); $again = $false
+    if ($ask.Count) {
+        $again = (Show-Ask "这 $($ask.Count) 个单别的机器排过，但那边不是同一次打的包，或者这边的图更新：`n`n$(Get-LaidLines $ask)`n`n一般只是两台都下载了。图要是改过，就要重新排。`n`n【是】勾上，重新排；`n【否】不勾它们。" 'YesNo' 'Warning' 'Button2') -eq 'Yes'
+    }
+    Select-Rows { param($r) (Test-LaidTick $r.Tag.Status $r.Tag.LaidKind) -and $r.Tag.LaidKind -ne 'other' -and ($again -or $r.Tag.LaidKind -ne 'othernew') }
+}
+
 # Fitted to the screen first, then made larger with the display scaling (see Main.ps1). What is anchored to the bottom
 # stays inside the window that way.
 function Set-DialogScale($d) {
@@ -51,20 +62,20 @@ function New-OtherDialog([string]$title, [int]$w, [int]$h) {
 
 # Once per PC: the invite link of the stats page and the group password. Returns whether this PC is connected now.
 function Show-OtherSetup {
-    $d = New-OtherDialog '看别的机器排过哪些单' 600 326
+    $d = New-OtherDialog '看别的机器排过哪些单' 600 286
     try {
-        $head = New-Text $(if ($script:ShareLost) { '要重新连一次：换了 Windows 用户，或者记录坏了。' } else { '连上统计网页的记录，每台电脑只要做一次。' }) $boldFont $ink; $head.Location = '22,18'
+        $head = New-Text $(if ($script:ShareLost) { '要重新连一次：换了 Windows 用户，或者记录坏了。' } else { '连上统计网页的记录，每台电脑只要做一次。' }) $boldFont $ink; $head.Location = '22,14'
         $how = New-Text "1. 打开统计网页，点「同步设置」，在「邀请链接」旁边点「复制」。`n2. 回到这里，链接会自己填好；再填你们组的密码。" $uiFont $grey
-        $how.AutoSize = $false; $how.Location = '22,48'; $how.Size = New-Object System.Drawing.Size(556, 52)
-        $l1 = New-Text '邀请链接' $uiFont $ink; $l1.Location = '22,118'
-        $f1 = New-Object MtField; $f1.Location = '110,110'; $f1.Width = 468; $f1.Box.Font = $uiFont; $f1.Box.UseSystemPasswordChar = $true   # it holds the access key: not for people standing by
-        $l2 = New-Text '组密码' $uiFont $ink; $l2.Location = '22,162'
-        $f2 = New-Object MtField; $f2.Location = '110,154'; $f2.Width = 468; $f2.Box.Font = $uiFont; $f2.Box.UseSystemPasswordChar = $true
-        $say = New-Text '' $smallFont $grey; $say.AutoSize = $false; $say.Location = '22,202'; $say.Size = New-Object System.Drawing.Size(556, 56); $say.UseMnemonic = $false
+        $how.AutoSize = $false; $how.Location = '22,40'; $how.Size = New-Object System.Drawing.Size(556, 48)
+        $l1 = New-Text '邀请链接' $uiFont $ink; $l1.Location = '22,102'
+        $f1 = New-Object MtField; $f1.Location = '110,94'; $f1.Width = 468; $f1.Box.Font = $uiFont; $f1.Box.UseSystemPasswordChar = $true   # it holds the access key: not for people standing by
+        $l2 = New-Text '组密码' $uiFont $ink; $l2.Location = '22,144'
+        $f2 = New-Object MtField; $f2.Location = '110,136'; $f2.Width = 468; $f2.Box.Font = $uiFont; $f2.Box.UseSystemPasswordChar = $true
+        $say = New-Text '' $smallFont $grey; $say.AutoSize = $false; $say.Location = '22,178'; $say.Size = New-Object System.Drawing.Size(556, 54); $say.Anchor = 'Top,Bottom,Left,Right'; $say.UseMnemonic = $false
         $note = '只读记录，不会改网页上的东西。链接和密码只留在这台电脑上，加密保存。'
         $say.Text = $note
-        $go = New-FlatButton '连接' $true; $go.Width = 110; $go.Location = '468,272'
-        $no = New-FlatButton '取消' $false; $no.Width = 90; $no.Location = '368,272'
+        $go = New-FlatButton '连接' $true; $go.Width = 110; $go.Location = '468,240'
+        $no = New-FlatButton '取消' $false; $no.Width = 90; $no.Location = '368,240'
         $s = @{ Task = $null; Repo = ''; Token = ''; Ok = $false; Clip = '' }
         # The link that was copied last is taken by itself, when the window opens and when one comes back to it.
         $paste = {
