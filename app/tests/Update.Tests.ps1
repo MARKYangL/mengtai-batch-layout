@@ -5,7 +5,7 @@
 function Show-Ask([string]$text, [string]$buttons = 'OK') { $script:Asked += $text; if ($buttons -eq 'OK') { return 'OK' }; return $script:Answer }
 function Show-Info([string]$text) { [void](Show-Ask $text) }
 function Show-Checked { }
-function Restart-ForUpdate { $script:Restarts++ }
+function Restart-ForUpdate([bool]$asked = $false) { $script:Restarts++; $script:ByHand = $asked }
 function Get-IdleSeconds { return $script:Idle }
 
 function New-UpdateZip([string]$ver) {
@@ -82,6 +82,12 @@ Describe '新版先给一台试' {
     It '点过「这台先试新版」的：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Set-FirstPc $true; Tick3; $script:NewVersion | Should Be 'v2'; Set-FirstPc $false; Test-FirstPc | Should Be $false }
     It '过了一天：别的电脑自己换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 25)"; Tick3; $script:NewVersion | Should Be 'v2' }
     foreach ($t in "v2`r`nall", "v1`r`n9999999999", 'v2', '乱写的') { It "写着 $($t -replace '\s+', ' ')：所有电脑都换" { Reset-Update 'v2'; $script:Rollout = $t; Tick3; $script:NewVersion | Should Be 'v2' } }
+    It '已经在等空闲换 v2，又发了先试的 v3：不换了，重开时也要再看一遍规则' {
+        Reset-Update 'v2'; Skip-Hour; 1..2 | ForEach-Object { Invoke-UpdateTick $true }; $script:NewVersion | Should Be 'v2'
+        $script:Online = 'v3'; $script:Rollout = "v3`r`n$(Ago 1)"; Skip-Hour; 1..2 | ForEach-Object { Invoke-UpdateTick $true }; $script:NewVersion | Should Be ''; $script:Idle = 9999; Invoke-UpdateTick $true; $script:Restarts | Should Be 0
+        $script:NewVersion = 'v2'; Invoke-UpdateTick $true; $script:Restarts | Should Be 1; $script:ByHand | Should Be $false
+        Start-UpdateCheck $true; Invoke-UpdateTick $true; $script:ByHand | Should Be $true
+    }
     It '等着的时候手动点检查更新：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Start-UpdateCheck $true; Invoke-UpdateTick $true; $script:Restarts | Should Be 1 }
 }
 

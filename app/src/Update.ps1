@@ -107,7 +107,8 @@ function Invoke-UpdateTick([bool]$free) {
         $bytes = $script:UpdateTask.Result; $found = Get-ZipVersion $bytes
         $asked = $script:UpdateAsked
         # Another PC tries it first: not taken by itself yet. Pressing 马上检查更新 takes it anyway.
-        if ($found -and -not $asked -and $found -ne $script:AppVersion -and (Get-HoldUntil $bytes $found)) { $found = $null }
+        # A version found earlier is not online any more then, so nothing is waiting either.
+        if ($found -and -not $asked -and $found -ne $script:AppVersion -and (Get-HoldUntil $bytes $found)) { $found = $null; $script:NewVersion = '' }
         $script:UpdateTask = $null; $script:UpdateAsked = $false
         if ($found) { $script:NewVersion = $(if ($found -ne $script:AppVersion) { $found } else { '' }) }
         if ($asked) { Show-Checked }
@@ -116,7 +117,7 @@ function Invoke-UpdateTick([bool]$free) {
         if (-not $script:NewVersion) { Show-Info "已经是最新版（$($script:AppVersion)）。"; return }
         # The press was the yes. Only a version that did not open here before is worth a question.
         if ((Test-BadVersion $found) -and (Show-Ask "新版 $found 上次在这台电脑上打不开，已经退回过旧版。`n`n再试一次吗？" 'YesNo') -ne 'Yes') { return }
-        Restart-ForUpdate
+        Restart-ForUpdate $true
         return
     }
     if ($script:NewVersion -and -not (Test-BadVersion $script:NewVersion) -and (Get-IdleSeconds) -ge $script:IdleBeforeSwap) { Restart-ForUpdate; return }

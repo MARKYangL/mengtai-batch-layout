@@ -741,12 +741,13 @@ function Get-ReopenState {
 }
 
 # Closes the tool; app\start.ps1 puts the new version in place and opens it again (or the old one when that fails).
-function Restart-ForUpdate {
+# $asked: the person pressed 马上检查更新. Only then start.ps1 takes whatever is online; by itself it looks at the rules once more.
+function Restart-ForUpdate([bool]$asked = $false) {
     if ($script:Busy) { return }
     $start = Join-Path (Split-Path -Parent $PSScriptRoot) 'start.ps1'
     try {
         Save-Reopen (Get-ReopenState)
-        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" -UpdateNow' -f $start)
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}"{1}' -f $start, $(if ($asked) { ' -UpdateNow' } else { '' }))
     } catch {
         Clear-Reopen; $script:NewVersion = ''
         $lblStatus.Text = '有新版，但没法自己重开。关掉程序再打开就会换上。'; $lblStatus.ForeColor = $ink

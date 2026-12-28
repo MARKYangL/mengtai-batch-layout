@@ -1,7 +1,8 @@
 ﻿# 启动器：检查 GitHub 新版本（有就更新）→ 整理安装文件夹 → 打开程序。连不上网就直接用现有版本。
 # 安装文件夹里只留：蒙泰批量排版.exe、使用说明.txt、隐藏的 app 文件夹。
 # 更新全自动，不问也不弹窗；新版打不开就换回旧版，那个版本以后不再自己装。
-# -UpdateNow：程序自己要求更新后重开；以前打不开过的版本也再试一次。
+# -UpdateNow：人点了「马上检查更新」；以前打不开过的版本也再试一次，也不管是不是先给别的电脑试。
+# 程序空闲时自己重开来更新，不带这个：网上可能刚好又换了一版，规则照样要看一遍。
 param([switch]$UpdateNow)
 $ErrorActionPreference = 'Stop'
 $app = $PSScriptRoot                         # ...\<安装文件夹>\app
@@ -39,6 +40,26 @@ function Write-Data([string]$name, [string]$text) {
     try { if (-not (Test-Path -LiteralPath $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }; [System.IO.File]::WriteAllText((Join-Path $dataDir $name), $text) } catch { }
 }
 
+# While the files are being changed, swapping.txt says so. Found at a start: the PC went off half way, the app folder is a
+# mix of two versions and _backup is the whole old one. It is put back before anything else, also without a network.
+# The file is kept open while changing, so a second start at that moment leaves everything alone.
+$swapping = Join-Path $app 'swapping.txt'
+function Restore-Interrupted {
+    if (-not (Test-Path -LiteralPath $swapping)) { return }
+    $hold = [System.IO.File]::Open($swapping, 'Open', 'ReadWrite', 'None')
+    try { $backup = Join-Path $app '_backup'; if (Test-Path -LiteralPath (Join-Path $backup 'version.txt')) { Restore-Backup $backup } } finally { $hold.Dispose() }
+    Remove-Item -LiteralPath $swapping -Force
+}
+# The old version exactly as it was: files that only the new one has go away too.
+function Restore-Backup([string]$backup) {
+    Copy-Tree $backup $app
+    foreach ($d in 'src', 'tests') {
+        $dir = Join-Path $app $d
+        if (-not (Test-Path -LiteralPath $dir) -or -not (Test-Path -LiteralPath (Join-Path $backup $d))) { continue }
+        Get-ChildItem -LiteralPath $dir -Recurse -File -Force | Where-Object { -not (Test-Path -LiteralPath (Join-Path $backup $_.FullName.Substring($app.Length).TrimStart('\'))) } | ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch { } }
+    }
+}
+
 $script:Updated = $false
 function Update-Tool {
     $verFile = Join-Path $app 'version.txt'
@@ -70,8 +91,10 @@ function Update-Tool {
 
         $backup = Join-Path $app '_backup'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
-        Copy-Tree $app $backup @('_backup\*')
-        try { Copy-Tree $newApp $app } catch { Copy-Tree $backup $app; throw }   # never leave half of a new version
+        Copy-Tree $app $backup @('_backup\*', 'swapping.txt')
+        $hold = [System.IO.File]::Open($swapping, 'CreateNew', 'Write', 'None')   # only after _backup is whole
+        try { try { Copy-Tree $newApp $app } catch { Restore-Backup $backup; throw } } finally { $hold.Dispose() }   # never leave half of a new version
+        Remove-Item -LiteralPath $swapping -Force
         $guide = Join-Path $src '使用说明.txt'
         if (Test-Path -LiteralPath $guide) { Copy-Item -LiteralPath $guide -Destination (Join-Path $base '使用说明.txt') -Force }
         $script:Updated = $true
@@ -130,7 +153,7 @@ static class MengtaiLauncher {
     }
 }
 
-try { Update-Tool } catch { }
+try { Restore-Interrupted; Update-Tool } catch { }
 try { Install-Launcher } catch { Show-Problem "生成桌面启动图标失败：$($_.Exception.Message)" }
 try { Clear-OldLayout } catch { }
 
@@ -149,7 +172,7 @@ if ($script:Updated -and $code -ne 0 -and $sw.Elapsed.TotalSeconds -lt 20 -and (
     # Remembered, so the same version is not put back by itself. The window says it in one line (Show-RolledBack in Main.ps1).
     Write-Data 'bad_version.txt' ([System.IO.File]::ReadAllText((Join-Path $app 'version.txt')).Trim())
     Write-Data 'rolled_back.txt' ("$(Get-Date -Format 'yyyy-MM-dd HH:mm') $(Read-Data 'bad_version.txt')`r`n" + (Get-Tail $first))
-    Copy-Tree $backup $app
+    Restore-Backup $backup
     $code = Start-Main
 }
 if ($code -ne 0) { Show-Problem ("程序出错退出了。请把这个窗口拍照发给开发者：`n`n" + (Get-Tail $script:MainOutput)) }
