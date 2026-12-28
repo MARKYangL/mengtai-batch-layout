@@ -24,6 +24,7 @@ $script:InstallDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $PSScriptRoot 'SortUi.ps1')
 . (Join-Path $PSScriptRoot 'Groups.ps1')
 . (Join-Path $PSScriptRoot 'GroupsUi.ps1')
+. (Join-Path $PSScriptRoot 'Split.ps1')
 . (Join-Path $PSScriptRoot 'Plans.ps1')
 . (Join-Path $PSScriptRoot 'PlansUi.ps1')
 
@@ -401,6 +402,7 @@ function Add-SentLog([string]$path) {
 # Lists a folder: one group (or several mixed by hand), or the folder of a day with a folder per group in it, see
 # Groups.ps1. $keep: the same folder again, the groups ticked and unfolded there stay so.
 function Import-GroupFolder([string]$dir, [bool]$keep = $false) {
+    if (-not (Test-Path -LiteralPath $dir)) { Show-Info "这个文件夹已经不在了，可能被挪走或者整理过：`n$dir`n`n请重新选一个。"; return }
     $form.UseWaitCursor = $true
     try { $found = Find-OrderGroups $dir } finally { $form.UseWaitCursor = $false }
     $leaf = Split-Path -Leaf $dir

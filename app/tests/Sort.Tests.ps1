@@ -1,14 +1,16 @@
 ﻿. (Join-Path $PSScriptRoot '..\src\Scan.ps1')
 . (Join-Path $PSScriptRoot '..\src\Laid.ps1')
 . (Join-Path $PSScriptRoot '..\src\Sort.ps1')
+. (Join-Path $PSScriptRoot '..\src\Groups.ps1')
 
 function Write-DataFile([string]$name, [string]$text) {
     if ($script:FullDisk) { throw '磁盘空间不足' }
     [void][System.IO.Directory]::CreateDirectory($script:DataDir); [System.IO.File]::WriteAllText((Join-Path $script:DataDir $name), $text)
 }
-# A folder with order folders, each with a few pictures, a sub folder and a hidden file. Returns its path.
+# A folder with order folders, each with a few pictures, a sub folder and a hidden file. Returns its path. Named after a
+# day it stays and the groups go into it; any other name (早上的文件) and they go beside it.
 $script:World = 0
-function New-Mix([string[]]$orders, [string]$leaf = '早上的文件') {
+function New-Mix([string[]]$orders, [string]$leaf = '12.27') {
     $script:World++; $script:FullDisk = $false; $script:DataDir = Join-Path $TestDrive 'data'
     if (Test-Path -LiteralPath $script:DataDir) { Remove-Item -LiteralPath $script:DataDir -Recurse -Force }
     $root = Join-Path (Join-Path $TestDrive "w$($script:World)") $leaf
@@ -62,8 +64,9 @@ Describe '分到哪' {
         $r = New-Mix @() '12.27'
         foreach ($o in '八组\GOFO-18，八组-1', '丙\GOFO-丙-8，混款', '混的\GOFO-9，九组-1', '混的\CBS-1，红组-1') { New-Order (Join-Path $r $o) }
         $p = Get-SortPlan $r
-        (@($p.Items | Where-Object { $_.To } | ForEach-Object { $_.To.Substring($r.Length + 1) }) -join '|') | Should Be '混的\红组\CBS-1，红组-1|混的\九组\GOFO-9，九组-1'
+        (@($p.Items | Where-Object { $_.To } | ForEach-Object { $_.To.Substring($r.Length + 1) }) -join '|') | Should Be '红组\CBS-1，红组-1|九组\GOFO-9，九组-1'
         [void](Invoke-Sort $p $null)
+        Test-Path -LiteralPath (Join-Path $r '混的') | Should Be $false
         Get-Dirs (Join-Path $r '八组') | Should Be 'GOFO-18，八组-1'
         Get-Dirs (Join-Path $r '丙') | Should Be 'GOFO-丙-8，混款'
     }
@@ -182,6 +185,60 @@ Describe '一个都不能漏' {
             $x = Invoke-Plan $r; $x.Left.Count | Should Be 0; $x.Same | Should Be $x.Files; Get-Content2 $r | Should Be $before
             [void](Undo-Sort $null); Get-Dirs $r | Should Be $dirs; Get-Content2 $r | Should Be $before
         }
+    }
+}
+
+Describe '分到混合文件夹外面' {
+    function Get-Up([string]$r) { return Split-Path -Parent $r }
+    It '组放到旁边，丙丁各进自己的文件夹，空了的混合文件夹删掉；撤回全部放回去' {
+        $r = New-Mix @('GOFO-18，八组-1', 'GOFO-9，九组-1', 'GOFO-丙-8，混款-1', 'CBS-丁-7，童装-1') '早上的文件'; $up = Get-Up $r; $before = Get-Content2 $up; $names = Get-Dirs $r
+        [System.IO.File]::WriteAllText((Join-Path $r 'desktop.ini'), 'x'); [System.IO.File]::SetAttributes((Join-Path $r 'desktop.ini'), 'Hidden, System'); (New-Object System.IO.DirectoryInfo $r).Attributes = 'Directory, ReadOnly'
+        $p = Get-SortPlan $r; $p.Out | Should Be $true; $p.Ask | Should Be $false; @($p.Gone) -join '|' | Should Be $r
+        $x = Invoke-Sort $p $null
+        Get-Dirs $up | Should Be ((@('八组', '九组', '丙组', '丁组') | Sort-Object) -join '|'); @($x.Gone) -join '|' | Should Be $r; $x.Same | Should Be $x.Files
+        Get-Content2 $up | Should Be $before
+        [void](Undo-Sort $null); Get-Dirs $up | Should Be '早上的文件'; Get-Dirs $r | Should Be $names; Get-Content2 $up | Should Be $before
+    }
+    It '里面还有认不出的单、散放的文件：混合文件夹留着，说出还剩什么' {
+        $r = New-Mix @('GOFO-18，八组-1', 'GOFO-9，九组-1', '补单') '早上的文件'; [System.IO.File]::WriteAllText((Join-Path $r '说明.txt'), 'a')
+        $x = Invoke-Plan $r; $x.Gone.Count | Should Be 0; $x.Kept[0].Why | Should Match '补单'; $x.Kept[0].Why | Should Match '说明\.txt'
+        Get-Dirs $r | Should Be '补单'; Test-Path -LiteralPath (Join-Path $r '说明.txt') | Should Be $true
+    }
+    It '隐藏的文件也算没空：不删' {
+        $r = New-Mix @('GOFO-18，八组-1', 'GOFO-9，九组-1') '早上的文件'; $h = Join-Path $r '记录.xlsx'; [System.IO.File]::WriteAllText($h, 'a'); [System.IO.File]::SetAttributes($h, 'Hidden')
+        (Invoke-Plan $r).Kept[0].Why | Should Match '记录'; Test-Path -LiteralPath $h | Should Be $true
+    }
+    It '旁边已经有八组（前一波）：放进去，原来的不动；同名的留下，混合文件夹也留着' {
+        $r = New-Mix @('GOFO-38，八组-3', 'GOFO-18，八组-1', 'GOFO-9，九组-1') '第二波'; $up = Get-Up $r
+        New-Order (Join-Path $up '8组\GOFO-18，八组-1') 1; New-Order (Join-Path $up '8组\GOFO-28，八组-2')
+        $x = Invoke-Plan $r
+        Get-Dirs (Join-Path $up '8组') | Should Be 'GOFO-18，八组-1|GOFO-28，八组-2|GOFO-38，八组-3'; Test-Path -LiteralPath (Join-Path $up '八组') | Should Be $false
+        @([System.IO.Directory]::GetFiles((Join-Path $up '8组\GOFO-18，八组-1'))).Count | Should Be 2; Get-Dirs $r | Should Be 'GOFO-18，八组-1'; $x.Kept.Count | Should Be 1
+        [void](Undo-Sort $null); Get-Dirs (Join-Path $up '8组') | Should Be 'GOFO-18，八组-1|GOFO-28，八组-2'; Get-Dirs $r | Should Be ((@('GOFO-38，八组-3', 'GOFO-18，八组-1', 'GOFO-9，九组-1') | Sort-Object) -join '|')
+    }
+    It '一个没挪成：下次只剩一个组也接着放到外面，然后删掉空的' {
+        $r = New-Mix @('GOFO-18，八组-1', 'GOFO-9，九组-1', 'GOFO-19，九组-2', 'GOFO-丙-1，混款') '早上的文件'; $up = Get-Up $r; $before = Get-Content2 $up
+        $part = Join-Path $r 'GOFO-9，九组-1\5.psd.crdownload'; [System.IO.File]::WriteAllText($part, 'a'); $part2 = Join-Path $r 'GOFO-丙-1，混款\5.psd.crdownload'; [System.IO.File]::WriteAllText($part2, 'a')
+        $x = Invoke-Plan $r; $x.Left.Count | Should Be 2; $x.Gone.Count | Should Be 0; Test-Path -LiteralPath $r | Should Be $true
+        [System.IO.File]::Delete($part); [System.IO.File]::Delete($part2)
+        $x = Invoke-Plan $r; $x.Moved.Count | Should Be 2; $x.Gone.Count | Should Be 1; Get-Dirs $up | Should Be ((@('八组', '九组', '丙组') | Sort-Object) -join '|')
+        (Undo-Sort $null).Moved.Count | Should Be 4; Get-Dirs $up | Should Be '早上的文件'; Get-Content2 $up | Should Be $before
+    }
+    It '对不上的时候，空了也先不删' {
+        $r = New-Mix @('GOFO-18，八组-1', 'GOFO-9，九组-1') '早上的文件'; $up = Get-Up $r
+        $x = Invoke-Sort (Get-SortPlan $r) { param($n) if ($n -eq 1) { [System.IO.File]::Delete((Join-Path $up '八组\GOFO-18，八组-1\小图\a.png')) } }
+        $x.Kept[0].Why | Should Match '没核对上'; Test-Path -LiteralPath $r | Should Be $true
+    }
+    It '不混的、只有丙丁的：不动，也不删' {
+        foreach ($o in @('GOFO-18，八组-1', 'GOFO-28，八组-2'), @('GOFO-丙-8，混款', 'CBS-丁-1，混款')) { $r = New-Mix $o '早上的文件'; $p = Get-SortPlan $r; @($p.Items | Where-Object { $_.To }).Count | Should Be 0; $p.Gone.Count | Should Be 0 }
+    }
+    It '哪些文件夹里面分：当天的、已经有组的、桌面、下载；当天的可以选放到外面' {
+        $two = @('GOFO-18，八组-1', 'GOFO-9，九组-1')
+        foreach ($n in '桌面', 'Downloads', '百度网盘') { $p = Get-SortPlan (New-Mix $two $n); "$($p.Out) $($p.Ask) $($p.Gone.Count)" | Should Be 'False False 0' }
+        $r = New-Mix $two '早上的文件'; New-Order (Join-Path $r '红组\CBS-1，红组-1'); (Get-SortPlan $r).Out | Should Be $false
+        $r = New-Mix $two '提前打印12.28'; $p = Get-SortPlan $r; "$($p.Out) $($p.Ask)" | Should Be 'False True'; $p.Items[0].To | Should Match '提前打印12\.28\\(八|九)组'
+        $p = Get-SortPlan $r 'out'; "$($p.Out) $($p.Ask) $($p.Gone.Count)" | Should Be 'True True 1'
+        $r = New-Mix $two '12.28\12.28混单'; $p = Get-SortPlan $r; "$($p.Out) $($p.Ask)" | Should Be 'True False'
     }
 }
 

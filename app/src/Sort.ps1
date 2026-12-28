@@ -1,8 +1,10 @@
 ﻿# Splits a folder in which the order folders of several groups lie together into one folder per group. Dot-source after
-# Scan.ps1 and Update.ps1 ($script:DataDir, Write-DataFile). Nothing is touched before Invoke-Sort.
+# Scan.ps1 and Update.ps1 ($script:DataDir, Write-DataFile), with Groups.ps1 (Test-DayName). Nothing is touched before
+# Invoke-Sort. Dividing the groups evenly is in Split.ps1 and moves with the same code (Invoke-SortMoves).
 # An order folder is only ever renamed into its new place on the same drive. Windows does that in one step for the whole
 # folder, so an order is either here or there, never half; what cannot be moved whole stays where it is.
-# Nothing is copied, overwritten, merged or deleted (only a group folder this file made itself, and only when empty).
+# Nothing is copied, overwritten or merged. Deleted are only folders with nothing in them: a group folder this file made
+# itself, and the mixed folder once all its orders have left it.
 
 $script:SortDepth = 2          # the picked folder, the folders in it, and those in them
 $script:SortMaxFolders = 400   # more than this: not an order folder but a whole disk or desktop
@@ -116,12 +118,47 @@ function Test-OrderFolder($dir) {
     return @($dir.GetFiles() | Where-Object { $script:SortPictures -contains $_.Extension.ToLowerInvariant() }).Count -gt 0
 }
 
-# Where the orders of a folder go. In a mix (混单, 12.27) every group gets a folder inside it. In a folder that already is
-# one group (八组) only the orders of other groups leave, into the folders beside it: 12.27\八组\红组单 -> 12.27\红组.
+# ---------- beside the mixed folder or in it ----------
+# Folders that are never emptied and taken away: a drive, the desktop, the downloads and the like.
+$script:FixedFolders = '^(桌面|Desktop|下载|Downloads|文档|我的文档|Documents|OneDrive.*|百度网盘|BaiduNetdiskDownload|BaiduNetdiskWorkspace|BaiduSyncdisk|当天打印文件)$'
+function Test-FixedFolder($dir) {
+    if ($null -eq $dir.Parent -or $dir.Name -match $script:FixedFolders) { return $true }
+    foreach ($n in 'Desktop', 'CommonDesktopDirectory', 'MyDocuments', 'MyPictures', 'UserProfile') {
+        $p = [Environment]::GetFolderPath($n); if ($p -and $dir.FullName.TrimEnd('\') -eq $p.TrimEnd('\')) { return $true }
+    }
+    return $false
+}
+# Does this folder, or one around it, say which day it is (12.28, 提前打印12.28)?
+function Test-InDay($dir) {
+    for ($d = $dir; $null -ne $d; $d = $d.Parent) { if (Test-DayName $d.Name) { return $true } }
+    return $false
+}
+# 第1份, 第2份, and 第1份（2） when the first names were taken.
+function Get-PartNumber([string]$name) { if ($name -match '^第(\d{1,2})份(（\d{1,2}）)?$') { return [int]$Matches[1] }; return 0 }
+
+# Where the group folders of a mixed folder go: beside it, so that it can go away once it is empty. In it, when it is a
+# folder people go on using: it holds group folders already, it is the desktop or a drive, or it is the folder of a day and
+# nothing around it says that day (the groups would lose their date). For the last one the person can choose: Ask.
+# $want: 'out' or 'in' = chosen by the person. $others: the folders in it that are not orders.
+function Get-SortBase($dir, $others, [string]$want) {
+    $in = @{ Dir = $dir; Out = $false; Ask = $false }
+    if (Test-FixedFolder $dir) { return $in }
+    $up = $dir.Parent
+    if ($null -eq $up.Parent -and $env:SystemDrive -and $up.FullName.TrimEnd('\') -eq $env:SystemDrive) { return $in }
+    if (@($others | Where-Object { (Get-GroupFolderKey $_.Name) -or (Get-PartNumber $_.Name) }).Count -or (Get-GroupFolderKey $up.Name)) { return $in }
+    $ask = (Test-DayName $dir.Name) -and -not (Test-InDay $up)
+    if ($ask -and $want -ne 'out') { return @{ Dir = $dir; Out = $false; Ask = $true } }
+    return @{ Dir = $up; Out = $true; Ask = $ask }
+}
+
+# Where the orders of a folder go. In a mix (混单) every group gets a folder beside it, or in it, see Get-SortBase. In a
+# folder that already is one group (八组) only the orders of other groups leave, into the folders beside it:
+# 12.27\八组\红组单 -> 12.27\红组.
 # Returns one item per order folder: Name, Path, In (folder it lies in), Key, To ('' = stays) and Why it stays.
-function Get-SortPlan([string]$root) {
-    $script:SortSeen = 0
-    $plan = @{ Root = $root; Items = New-Object System.Collections.Generic.List[object]; Loose = New-Object System.Collections.Generic.List[string]; Closed = New-Object System.Collections.Generic.List[string]; TooMany = $false }
+# Gone: the mixed folders that are taken away when nothing is left in them. $want: see Get-SortBase, for $root itself.
+function Get-SortPlan([string]$root, [string]$want = '') {
+    $script:SortSeen = 0; $script:SortWant = $want; $script:SortLast = Get-RecentJournal
+    $plan = @{ Root = $root; Out = $false; Ask = $false; Gone = @(); Items = New-Object System.Collections.Generic.List[object]; Loose = New-Object System.Collections.Generic.List[string]; Closed = New-Object System.Collections.Generic.List[string]; TooMany = $false }
     Add-SortFolder $plan (New-Object System.IO.DirectoryInfo $root) 0
     if ($script:SortSeen -gt $script:SortMaxFolders) { $plan.TooMany = $true }
     # Two orders of the same name from two places: only the first can go there.
@@ -150,7 +187,17 @@ function Add-SortFolder($plan, $dir, [int]$depth) {
         $all = @{}; foreach ($i in $said) { if ($i.Key) { $all[$i.Key] = $true } }
         if (-not $own) { foreach ($k in $there.Keys) { $all[$k] = $true } }
         $mixed = $all.Count -ge 2
-        $base = $(if ($own) { $dir.Parent } else { $dir })
+        $base = $(if ($own) { $dir.Parent } else { $dir }); $out = $false; $rest = $false
+        if (-not $own) {
+            $b = Get-SortBase $dir $others $(if ($depth -eq 0) { $script:SortWant } else { '' })
+            $base = $b.Dir; $out = $b.Out
+            # The rest of a run that was cut off or left something behind: its group folders lie outside by now.
+            $rest = @($script:SortLast.Moves | Where-Object { $_ -and (Split-Path -Parent $_.From) -eq $dir.FullName }).Count -gt 0
+            if ($rest) { $mixed = $true }
+            if ($depth -eq 0) { $plan.Ask = $b.Ask -and $mixed; $plan.Out = $out }
+        }
+        # 丙 and 丁 need no sorting. But when the mixed folder is to go away they leave it too, each into its own folder.
+        if ($out -and $mixed -and ($rest -or @($all.Keys | Where-Object { $_ -notin '丙', '丁' }).Count)) { foreach ($i in $said) { if ($i.Key -in '丙', '丁') { $i.Why = '' } } }
         foreach ($i in $said) {
             if ($i.Why) { }
             elseif (-not $mixed) { $i.Why = '已经分好，不用分' }
@@ -159,6 +206,7 @@ function Add-SortFolder($plan, $dir, [int]$depth) {
             else { $i.To = Join-Path (Get-GroupTarget $base $i.Key) $i.Name }
             $plan.Items.Add($i)
         }
+        if ($out -and @($said | Where-Object { $_.To }).Count) { $plan.Gone += $dir.FullName }
         foreach ($f in $dir.GetFiles()) { if ($f.Name -notin 'desktop.ini', 'Thumbs.db', '.DS_Store') { $plan.Loose.Add($f.FullName) } }
     }
     if ($depth -lt $script:SortDepth) { foreach ($o in $others) { Add-SortFolder $plan $o ($depth + 1) } }
@@ -185,14 +233,36 @@ function Write-SortJournal($j) { Write-WholeDataFile $script:SortFile (ConvertTo
 function Read-SortJournal {
     try {
         $j = ConvertFrom-Json ((Read-WholeDataFile $script:SortFile))
-        return @{ Root = [string]$j.Root; Time = [string]$j.Time; Done = [bool]$j.Done; Made = @($j.Made | Where-Object { $_ }); Moves = @($j.Moves | Where-Object { $_ } | ForEach-Object { @{ From = [string]$_.From; To = [string]$_.To } }) }
+        return @{ Root = [string]$j.Root; Time = [string]$j.Time; Done = [bool]$j.Done; Rest = [bool]$j.Rest; Parts = [int]$j.Parts; Tail = [string]$j.Tail; Made = @($j.Made | Where-Object { $_ }); Moves = @($j.Moves | Where-Object { $_ } | ForEach-Object { @{ From = [string]$_.From; To = [string]$_.To; Whole = [bool]$_.Whole } }) }
     } catch { return $null }
 }
+# The last run when it was today's work; a folder of the same name tomorrow has nothing to do with it.
+function Get-RecentJournal {
+    $j = Read-SortJournal
+    if ($j -and $j.Time -gt (Get-Date).AddHours(-12).ToString('yyyyMMddHHmmss')) { return $j }
+    return @{ Root = ''; Moves = @(); Made = @(); Parts = 0; Tail = ''; Done = $true }
+}
+# Where something lies after these moves (old place -> new place). An order can move twice: into its group folder, and
+# with that folder into a part. The innermost folder moved first.
+function Get-NewPlace($map, [string]$path) {
+    for ($hop = 0; $hop -lt 5; $hop++) {
+        $at = $path; $hit = $false
+        while ($at.Length -gt 3) {
+            if ($map.ContainsKey($at)) { $path = $map[$at] + $path.Substring($at.Length); $hit = $true; break }
+            $i = $at.LastIndexOf('\'); if ($i -lt 0) { break }
+            $at = $at.Substring(0, $i)
+        }
+        if (-not $hit) { break }
+    }
+    return $path
+}
+function Get-MoveMap($moves) { $map = @{}; foreach ($m in @($moves)) { if ($m) { $map[$m.From] = $m.To } }; return $map }
 # What the last sorting moved and still lies there.
 function Get-SortUndo {
     $j = Read-SortJournal
     if ($null -eq $j) { return $null }
-    $j.Moves = @($j.Moves | Where-Object { (Test-Path -LiteralPath $_.To) -and -not (Test-Path -LiteralPath $_.From) })
+    $map = Get-MoveMap $j.Moves
+    $j.Moves = @($j.Moves | Where-Object { ((Test-Path -LiteralPath $_.To) -or (Test-Path -LiteralPath (Get-NewPlace $map $_.To))) -and -not (Test-Path -LiteralPath $_.From) })
     if ($j.Moves.Count -eq 0) { return $null }
     return $j
 }
@@ -210,10 +280,11 @@ function Get-SortFiles([string[]]$dirs) {
 }
 
 # Moves the given folders (From, To) and checks that every file is still there. Used both ways: sorting and undoing.
+# Whole: a group folder with all its orders, not a single order.
 # $onStep is called with the index and the result ('' or a reason) after each one.
 function Move-Orders($moves, [scriptblock]$onStep) {
     $moves = @($moves)
-    $dirs = @($moves | ForEach-Object { Split-Path -Parent $_.From; Split-Path -Parent $_.To } | Select-Object -Unique)
+    $dirs = @($moves | ForEach-Object { if ($_.Whole) { $_.From; $_.To } else { Split-Path -Parent $_.From; Split-Path -Parent $_.To } } | Select-Object -Unique)
     $before = $null; $note = ''
     try { $before = Get-SortFiles $dirs } catch { $note = "没法核对全部文件：$($_.Exception.Message)" }
     $moved = @(); $left = @(); $bad = @()
@@ -227,10 +298,9 @@ function Move-Orders($moves, [scriptblock]$onStep) {
     if ($before) {
         $count = $before.Count
         try {
-            $after = Get-SortFiles $dirs
+            $after = Get-SortFiles $dirs; $map = Get-MoveMap $moved
             foreach ($e in $before.GetEnumerator()) {
-                $p = $e.Key
-                foreach ($m in $moved) { if ($p.StartsWith("$($m.From)\", [System.StringComparison]::OrdinalIgnoreCase)) { $p = $m.To + $p.Substring($m.From.Length); break } }
+                $p = Get-NewPlace $map $e.Key
                 if (-not $after.ContainsKey($p)) { $lost += "少了：$p" } elseif ($after[$p] -ne $e.Value) { $lost += "大小变了：$p" } else { $now++ }
             }
         } catch { $note = "没法核对全部文件：$($_.Exception.Message)" }
@@ -238,25 +308,53 @@ function Move-Orders($moves, [scriptblock]$onStep) {
     return @{ Moved = $moved; Left = $left; Bad = $bad; Lost = $lost; Files = $count; Same = $now; Note = $note }
 }
 
-# Sorts as planned. The list of moves is written down before the first one, so it can be undone even after a power cut.
+# Sorts as planned.
 function Invoke-Sort($plan, [scriptblock]$onStep) {
     $moves = @($plan.Items | Where-Object { $_.To } | ForEach-Object { @{ From = $_.Path; To = $_.To } })
-    $made = @($moves | ForEach-Object { Split-Path -Parent $_.To } | Select-Object -Unique | Where-Object { -not (Test-Path -LiteralPath $_) })
-    # The rest of an earlier run in the same folder: one undo takes everything back.
+    return Invoke-SortMoves $plan.Root $moves $plan.Gone $onStep
+}
+# The list of moves is written down before the first one, so it can be undone even after a power cut. $gone: folders taken
+# away when they are empty afterwards. $parts, $tail: what Split.ps1 needs to go on after a power cut.
+function Invoke-SortMoves([string]$root, $moves, $gone, [scriptblock]$onStep, [int]$parts = 0, [string]$tail = '') {
+    $moves = @($moves)
+    $made = @()
+    foreach ($m in $moves) { for ($d = Split-Path -Parent $m.To; $d -and -not (Test-Path -LiteralPath $d); $d = Split-Path -Parent $d) { if ($made -notcontains $d) { $made += $d } } }
+    # Going on with a run that was cut off or left something behind: one undo takes everything back.
     $old = Get-SortUndo
-    $keep = $(if ($old -and $old.Root -eq $plan.Root -and $old.Time -gt (Get-Date).AddHours(-12).ToString('yyyyMMddHHmmss')) { $old } else { @{ Moves = @(); Made = @() } })
-    $j = @{ Root = $plan.Root; Time = (Get-Date).ToString('yyyyMMddHHmmss'); Done = $false; Moves = @($keep.Moves) + $moves; Made = @($keep.Made) + $made }
+    $keep = $(if ($old -and $old.Root -eq $root -and ($old.Rest -or -not $old.Done) -and $old.Time -eq (Get-RecentJournal).Time) { $old } else { @{ Moves = @(); Made = @() } })
+    $j = @{ Root = $root; Time = (Get-Date).ToString('yyyyMMddHHmmss'); Done = $false; Rest = $false; Parts = $parts; Tail = $tail; Moves = @($keep.Moves) + $moves; Made = @($keep.Made) + $made }
     Write-SortJournal $j
     Add-MovedPaths $moves
     $r = Move-Orders $moves $onStep
     Remove-MadeFolders $made
-    $j.Done = $true; try { Write-SortJournal $j } catch { }
+    $r.Gone = @(); $r.Kept = @()
+    foreach ($d in @($gone | Where-Object { $_ } | Sort-Object Length -Descending)) {
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        $why = $(if ($r.Bad.Count -or @($r.Lost | Where-Object { $_ }).Count -or $r.Note) { '文件没核对上，先不删' } else { Remove-EmptyFolder $d })
+        if ($why) { $r.Kept += @{ Path = $d; Why = $why } } else { $r.Gone += $d }
+    }
+    $j.Done = $true; $j.Rest = $r.Left.Count -gt 0; try { Write-SortJournal $j } catch { }
     return $r
+}
+# Files Windows and macOS put into folders by themselves.
+$script:FolderDust = @('desktop.ini', 'Thumbs.db', '.DS_Store')
+# Takes a folder away when nothing is in it. Returns '' or what keeps it.
+function Remove-EmptyFolder([string]$path) {
+    try {
+        $dir = New-Object System.IO.DirectoryInfo $path
+        $in = @($dir.GetFileSystemInfos()); $dust = @($in | Where-Object { $_ -is [System.IO.FileInfo] -and $script:FolderDust -contains $_.Name })
+        $real = @($in | Where-Object { $dust -notcontains $_ })
+        if ($real.Count) { return "里面还有 $(@($real | Select-Object -First 3 | ForEach-Object { $_.Name }) -join '、')$(if ($real.Count -gt 3) { " 等 $($real.Count) 样" })" }
+        if ("$([Environment]::CurrentDirectory)\".StartsWith("$path\", [System.StringComparison]::OrdinalIgnoreCase)) { [Environment]::CurrentDirectory = [System.IO.Path]::GetTempPath() }
+        foreach ($f in $dust) { $f.Attributes = 'Normal'; $f.Delete() }
+        $dir.Attributes = 'Directory'
+        for ($i = 0; ; $i++) { try { [System.IO.Directory]::Delete($path); return '' } catch { if ($i -ge 3) { throw }; Start-Sleep -Milliseconds 250 } }   # never with what is in it
+    } catch { return "已经空了，但删不掉，可能正开着（$($_.Exception.GetBaseException().Message.Trim())）" }
 }
 function Undo-Sort([scriptblock]$onStep) {
     $j = Get-SortUndo
     if ($null -eq $j) { return $null }
-    $back = @($j.Moves | ForEach-Object { @{ From = $_.To; To = $_.From } }); [array]::Reverse($back)
+    $back = @($j.Moves | ForEach-Object { @{ From = $_.To; To = $_.From; Whole = $_.Whole } }); [array]::Reverse($back)
     Add-MovedPaths $back
     $r = Move-Orders $back $onStep
     Remove-MadeFolders $j.Made
@@ -265,13 +363,25 @@ function Undo-Sort([scriptblock]$onStep) {
 }
 # Group folders made by the sorting, when nothing is in them.
 function Remove-MadeFolders($dirs) {
-    foreach ($d in @($dirs)) { try { if ((Test-Path -LiteralPath $d) -and @([System.IO.Directory]::GetFileSystemEntries($d)).Count -eq 0) { [System.IO.Directory]::Delete($d) } } catch { } }
+    foreach ($d in @($dirs | Where-Object { $_ } | Sort-Object Length -Descending)) { try { if ((Test-Path -LiteralPath $d) -and @([System.IO.Directory]::GetFileSystemEntries($d)).Count -eq 0) { [System.IO.Directory]::Delete($d) } } catch { } }
 }
 
 # ---------- where a folder lay before ----------
+# The same moves order by order: a whole group folder stands for the orders in it, and for those put into it just before.
+function Get-OrderMoves($moves) {
+    $put = @{}
+    foreach ($m in @($moves)) {
+        if (-not $m.Whole) { $m; $d = Split-Path -Parent $m.To; $put[$d] = @($put[$d] | Where-Object { $_ }) + (Split-Path -Leaf $m.To); continue }
+        $names = @($put[$m.From] | Where-Object { $_ })
+        try { $names += @([System.IO.Directory]::GetDirectories($m.From) | ForEach-Object { Split-Path -Leaf $_ }) } catch { }
+        $put[$m.To] = @($names | Select-Object -Unique)
+        foreach ($n in $put[$m.To]) { @{ From = "$($m.From)\$n"; To = "$($m.To)\$n" } }
+    }
+}
 # The marks of orders already laid out go by path (.tpf files, sent log), so the old places are kept: "new<TAB>old" lines,
 # read by Get-MovedPaths in Laid.ps1.
 function Add-MovedPaths($moves) {
+    $moves = @(Get-OrderMoves $moves)
     $lines = @(); try { $lines = @((Read-WholeDataFile 'moved.txt') -split '\r?\n' | Where-Object { $_ } | Select-Object -Last 3000) } catch { }
     Write-WholeDataFile 'moved.txt' ((@($lines) + @($moves | ForEach-Object { "$($_.To)`t$($_.From)" }) -join "`r`n") + "`r`n")
 }
