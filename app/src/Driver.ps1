@@ -1,4 +1,4 @@
-﻿# Drives the Mengtai auto-layout window. Needs Win32.ps1, Ocr.ps1, DragDrop.ps1, TitleParse.ps1, ImageCheck.ps1, Locate.ps1 first.
+﻿# Drives the Mengtai auto-layout window. Needs Win32.ps1, Ocr.ps1, DragDrop.ps1, TitleParse.ps1, ImageCheck.ps1, Locate.ps1, Digits.ps1 first.
 
 # Positions relative to the window's visible top-left corner, measured 2026-12-21 at 100% display scaling.
 # They are multiplied by $script:Scale. The buttons themselves are looked up in a picture of the window;
@@ -228,9 +228,16 @@ function Get-TitleZoom { if ($script:Scale -le 1.3) { return 2.0 } else { return
 function Read-LayoutTitle {
     $h = Assert-LayoutReady
     $img = Get-WindowImage $h (Get-LayoutRegion 'Title') 'Screen'
-    try { $text = Read-ImageText $img (Get-TitleZoom) } finally { $img.Dispose() }
-    $r = ConvertFrom-TitleText $text
-    $r.Text = $text
+    try {
+        $text = Read-ImageText $img (Get-TitleZoom)
+        $r = ConvertFrom-TitleText $text
+        $r.Text = $text
+        # Only numbers can stand there, so their shapes say more than a recognized text with letters in it.
+        if (-not $r.Exact -and -not $r.Success) {
+            $d = Read-TitleDigits $img
+            if ($null -ne $d.Images) { $r.Images = $d.Images; $r.Copies = $d.Copies; $r.Exact = $true }
+        }
+    } finally { $img.Dispose() }
     # Real window text, where Mengtai gives it, is never misread.
     if (-not $r.Exact) {
         $own = ConvertFrom-TitleText ([MtWin]::Caption($h))
@@ -263,21 +270,87 @@ function Read-LayoutCount([int]$expected) {
     return $res
 }
 
+# One look at the digits themselves (Digits.ps1). Images is $null when they cannot be told for sure.
+function Read-LayoutDigits([switch]$searchFonts) {
+    $h = Assert-LayoutReady
+    $img = Get-WindowImage $h (Get-LayoutRegion 'Title') 'Screen'
+    try {
+        $d = Read-TitleDigits $img
+        if ($searchFonts -and $null -eq $d.Images -and $d.Seen -and (Add-DigitFonts $img)) {
+            Write-RunLog "数字的字体不在常见的里面，找到最像的：$($script:DigitFonts[0..2] -join '、')"
+            $d = Read-TitleDigits $img
+        }
+        return $d
+    } finally { $img.Dispose() }
+}
+
 # Waits until the title shows the expected picture count; returns the last reading, with its State.
-# A quick look first; when that is not plainly the expected number, the title is read in several ways.
+# The digits are compared with 0 to 9 first. Text recognition is only asked when that gives no clear number.
 function Wait-LayoutCount([int]$expected, [int]$timeoutMs = 8000) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $r = Read-LayoutTitle
-        if ($r.Images -eq $expected -and $r.Exact) { $r.State = 'match'; return $r }
-        if ($expected -gt 0 -and ($null -eq $r.Images -or -not $r.Exact)) {
-            $r = Read-LayoutCount $expected
-            if ($r.State -eq 'match') { return $r }
+        $d = $null
+        if ($expected -gt 0) {
+            $d = Read-LayoutDigits -searchFonts:($sw.ElapsedMilliseconds -gt 1500)
+            if ($d.Images -eq $expected) {
+                Write-RunLog "数量：要 $expected，数字对上了 $($d.Text)"
+                return @{ State = 'match'; Images = $expected; Copies = $d.Copies; Exact = $true; Text = $d.Text }
+            }
+        }
+        if ($null -eq $d -or $null -eq $d.Images) {
+            $r = Read-LayoutTitle
+            if ($r.Images -eq $expected -and $r.Exact) { $r.State = 'match'; return $r }
+            if ($expected -gt 0 -and ($null -eq $r.Images -or -not $r.Exact)) {
+                $r = Read-LayoutCount $expected
+                if ($r.State -eq 'match') { return $r }
+            }
         }
         Start-Sleep -Milliseconds 200
     } while ($sw.ElapsedMilliseconds -lt $timeoutMs)
-    if ($expected -gt 0) { $r = Read-LayoutCount $expected } else { $r.State = 'differs' }
+    if ($expected -le 0) { $r.State = 'differs'; return $r }
+    $r = Read-LayoutCount $expected
+    $d = Read-LayoutDigits
+    if ($null -ne $d.Images) {
+        if ($d.Images -eq $expected) { $r.State = 'match'; $r.Images = $expected }
+        elseif ($r.State -eq 'match') { $r.State = 'unclear'; $r.Images = $null }   # the two ways contradict each other
+        else { $r.State = 'differs'; $r.Images = $d.Images }
+        if ($null -ne $d.Copies) { $r.Copies = $d.Copies }
+    }
+    Write-RunLog "数量：要 $expected，最后 $($r.State) $($r.Images)，数字 $($d.Text)"
+    if ($r.State -ne 'match') { $r.Picture = Save-CountPicture $expected "$($r.State) $($r.Images)" $r.Text $d.Text }
     return $r
+}
+
+# Keeps what the title looked like and what was read from it, newest on top, in one picture on the desktop that can be sent.
+# Returns its name, $null when it could not be saved.
+function Save-CountPicture([int]$expected, [string]$result, [string]$text, [string]$digits, [string]$dir = [Environment]::GetFolderPath('Desktop')) {
+    $name = 'mengtai_problem_读数.png'
+    $title = $null; $old = $null; $new = $null; $g = $null; $font = $null
+    try {
+        $file = Join-Path $dir $name
+        $title = Get-WindowImage (Find-LayoutWindow) (Get-LayoutRegion 'Title') 'Screen'
+        if (Test-Path -LiteralPath $file) {
+            $ms = New-Object System.IO.MemoryStream (, [System.IO.File]::ReadAllBytes($file))
+            $old = New-Object System.Drawing.Bitmap $ms
+        }
+        $wide = 1600; $k = [Math]::Max(1, [int][Math]::Floor($wide / $title.Width)); $strip = $title.Height * $k + 120
+        $oldHigh = $(if ($old) { [Math]::Min($old.Height, 2400) } else { 0 })   # about the last ten
+        $new = New-Object System.Drawing.Bitmap $wide, ($strip + $oldHigh)
+        $g = [System.Drawing.Graphics]::FromImage($new)
+        $g.Clear([System.Drawing.Color]::White)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor   # the real points, only larger
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        $g.DrawImage($title, (New-Object System.Drawing.Rectangle 0, 34, ($title.Width * $k), ($title.Height * $k)), 0, 0, $title.Width, $title.Height, [System.Drawing.GraphicsUnit]::Pixel)
+        $font = New-Object System.Drawing.Font 'Microsoft YaHei', 16, ([System.Drawing.FontStyle]::Regular), ([System.Drawing.GraphicsUnit]::Pixel)
+        $black = [System.Drawing.Brushes]::Black
+        $g.DrawString("$(Get-Date -Format 'MM-dd HH:mm:ss')  文件夹里 $expected 个，结果 $result，显示缩放 $([int]($script:Scale * 100))%", $font, $black, 4, 6)
+        $g.DrawString("认字：$text`n认数字：$digits", $font, $black, (New-Object System.Drawing.RectangleF 4, (38 + $title.Height * $k), ($wide - 8), 78))
+        if ($old) { $g.DrawImage($old, (New-Object System.Drawing.Rectangle 0, $strip, $old.Width, $oldHigh), 0, 0, $old.Width, $oldHigh, [System.Drawing.GraphicsUnit]::Pixel) }
+        $g.Dispose(); $g = $null
+        $new.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+        return $name
+    } catch { Write-RunLog "没存下读数的图：$($_.Exception.Message)"; return $null }
+    finally { foreach ($x in $g, $font, $title, $old, $new) { if ($x) { $x.Dispose() } } }
 }
 
 function Add-FileViaDialog([string]$path) {

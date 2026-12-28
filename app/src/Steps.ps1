@@ -10,11 +10,12 @@ function Invoke-FolderSteps($row, [int]$startStep) {
             $r = Wait-LayoutCount $f.PsdCount
             $f | Add-Member -NotePropertyName MtImages -NotePropertyValue $r.Images -Force
             $f | Add-Member -NotePropertyName MtCopies -NotePropertyValue $r.Copies -Force
+            $seen = "（识别到：'$($r.Text)'）" + $(if ($r.Picture) { "`n标题栏的图在桌面：$($r.Picture)" } else { '' })
             if ($r.State -eq 'unclear') {
                 $script:CountUnclear = $true
-                throw "没读清蒙泰标题栏上的数字，不代表数量不对。（识别到：'$($r.Text)'）"
+                throw "没读清蒙泰标题栏上的数字，不代表数量不对。$seen"
             }
-            if ($r.State -ne 'match') { throw "蒙泰显示 总图片数:$($r.Images)，文件夹里 PSD 是 $($f.PsdCount) 个。（识别到：'$($r.Text)'）" }
+            if ($r.State -ne 'match') { throw "蒙泰显示 总图片数:$($r.Images)，文件夹里 PSD 是 $($f.PsdCount) 个。$seen" }
         } },
         @{ Name = '发送'; Run = { Send-Layout } },
         @{ Name = '等排版成功'; Run = { if (-not (Wait-LayoutSuccess)) { throw '30 秒内标题栏没有出现"成功"。' } } },
