@@ -866,6 +866,12 @@ $menuPlans.Add_Click({ Start-PlanWindow })
 $menuTitle = $menu.Items.Add('更新是全自动的，不用管'); $menuTitle.Enabled = $false
 $menuCheck = $menu.Items.Add('马上检查更新')
 $menuCheck.Add_Click({ $lblStatus.Text = '正在检查更新…'; $lblStatus.ForeColor = $ink; Start-UpdateCheck $true })
+$menuFirst = $menu.Items.Add('这台先试新版（别的电脑晚一天）')
+$menuFirst.Add_Click({
+    try { Set-FirstPc (-not (Test-FirstPc)) } catch { Show-Info "没存下来：$($_.Exception.Message)"; return }
+    $lblStatus.Text = $(if (Test-FirstPc) { '以后有新版，这台电脑先换上，别的电脑晚一天自己换。' } else { '这台电脑不先试新版了，晚一天自己换。' }); $lblStatus.ForeColor = $ink
+    if (Test-FirstPc) { Start-UpdateCheck $false }
+})
 [void]$menu.Items.Add('-')
 $menuUndo = $menu.Items.Add('撤回上次整理分组…')
 $menuUndo.Add_Click({ Start-SortUndo })
@@ -887,6 +893,7 @@ function Show-Menu {
     if ($p.Length -gt 44) { $p = $p.Substring(0, 12) + '…' + $p.Substring($p.Length - 31) }
     $menuWhere.Text = $(if ($p) { "打印文件存到 $p" } elseif ($script:FolderState -eq 'found') { '打印文件夹还没定' } else { '正在找「当天打印文件」…' })
     $j = Read-SortJournal; $menuUndo.Enabled = ($null -ne $j -and $j.Moves.Count -gt 0)   # what is still there is looked at when it is pressed
+    $menuFirst.Checked = Test-FirstPc
     $s = Get-PluginState; $menuPlugin.Text = Get-PluginMenuText $s; $menuPlugin.Enabled = ($s.State -ne 'loaded')
     $menu.Show($btnSettings, (New-Object System.Drawing.Point $btnSettings.Width, ($btnSettings.Height + 4)), [System.Windows.Forms.ToolStripDropDownDirection]::BelowLeft)
 }

@@ -12,7 +12,9 @@ function New-UpdateZip([string]$ver) {
     Add-Type -AssemblyName System.IO.Compression
     $ms = New-Object System.IO.MemoryStream
     $zip = New-Object System.IO.Compression.ZipArchive $ms, ([System.IO.Compression.ZipArchiveMode]::Create), $true
-    foreach ($e in @(@('repo-main/version.txt', 'old layout'), @('repo-main/app/version.txt', "$ver`r`n"))) {
+    $in = @(@('repo-main/version.txt', 'old layout'), @('repo-main/app/version.txt', "$ver`r`n"))
+    if ($script:Rollout) { $in += , @('repo-main/app/rollout.txt', $script:Rollout) }
+    foreach ($e in $in) {
         $w = New-Object System.IO.StreamWriter ($zip.CreateEntry($e[0]).Open()); $w.Write($e[1]); $w.Dispose()
     }
     $zip.Dispose()
@@ -28,7 +30,7 @@ function Reset-Update([string]$online) {
     $script:DataDir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:AppVersion = 'v1'; $script:Online = $online; $script:Arrived = $true
     $script:NewVersion = ''; $script:UpdateTask = $null; $script:UpdateAsked = $false; $script:LastUpdateCheck = Get-Date
-    $script:Asked = @(); $script:Answer = 'No'; $script:Restarts = 0; $script:Downloads = 0; $script:Idle = 0
+    $script:Asked = @(); $script:Answer = 'No'; $script:Restarts = 0; $script:Downloads = 0; $script:Idle = 0; $script:Rollout = ''
 }
 function Skip-Hour { $script:LastUpdateCheck = (Get-Date).AddMinutes(-61) }
 
@@ -71,6 +73,16 @@ Describe '每小时自动检查' {
         Write-DataFile 'bad_version.txt' "v2`r`n"
         Invoke-UpdateTick $true; $script:Restarts | Should Be 0
     }
+}
+
+Describe '新版先给一台试' {
+    function Ago([double]$hours) { return [long](([DateTime]::UtcNow - (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))).TotalSeconds - $hours * 3600) }
+    function Tick3 { Skip-Hour; $script:Idle = 9999; 1..3 | ForEach-Object { Invoke-UpdateTick $true } }
+    It '刚发布：别的电脑先不换，也不弹窗' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Tick3; $script:Restarts | Should Be 0; $script:Asked.Count | Should Be 0; $script:NewVersion | Should Be '' }
+    It '点过「这台先试新版」的：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Set-FirstPc $true; Tick3; $script:NewVersion | Should Be 'v2'; Set-FirstPc $false; Test-FirstPc | Should Be $false }
+    It '过了一天：别的电脑自己换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 25)"; Tick3; $script:NewVersion | Should Be 'v2' }
+    foreach ($t in "v2`r`nall", "v1`r`n9999999999", 'v2', '乱写的') { It "写着 $($t -replace '\s+', ' ')：所有电脑都换" { Reset-Update 'v2'; $script:Rollout = $t; Tick3; $script:NewVersion | Should Be 'v2' } }
+    It '等着的时候手动点检查更新：马上换' { Reset-Update 'v2'; $script:Rollout = "v2`r`n$(Ago 1)"; Start-UpdateCheck $true; Invoke-UpdateTick $true; $script:Restarts | Should Be 1 }
 }
 
 Describe '手动点检查更新' {

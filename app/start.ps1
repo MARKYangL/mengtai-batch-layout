@@ -22,7 +22,9 @@ function Get-Tail([string]$t) { if (-not $t) { return '' }; $t = $t.Trim(); if (
 
 # Copies every file under $from into $to, keeping sub folders (never nests a folder into itself).
 function Copy-Tree([string]$from, [string]$to, [string[]]$skip = @()) {
-    Get-ChildItem -LiteralPath $from -Recurse -File -Force | ForEach-Object {
+    # version.txt last: when the PC goes off half way, the old number is still there and the next start does it again.
+    $all = @(Get-ChildItem -LiteralPath $from -Recurse -File -Force); $last = Join-Path $from 'version.txt'
+    @(@($all | Where-Object { $_.FullName -ne $last }) + @($all | Where-Object { $_.FullName -eq $last })) | ForEach-Object {
         $rel = $_.FullName.Substring($from.Length).TrimStart('\')
         foreach ($s in $skip) { if ($rel -like $s) { return } }
         $dest = Join-Path $to $rel
@@ -57,6 +59,14 @@ function Update-Tool {
         $newVer = (Get-Content -LiteralPath $newVerFile -Raw).Trim()
         if ($newVer -eq $localVer) { return }
         if (-not $UpdateNow -and $newVer -eq (Read-Data 'bad_version.txt')) { return }
+        # A release that one PC tries first: the others wait a day (same rule as Get-HoldUntil in src\Update.ps1).
+        if (-not $UpdateNow -and -not (Test-Path -LiteralPath (Join-Path $dataDir 'first_pc.txt'))) {
+            $r = Join-Path $newApp 'rollout.txt'; $at = 0L
+            if (Test-Path -LiteralPath $r) {
+                $l = @([System.IO.File]::ReadAllLines($r) | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                if ($l.Count -ge 2 -and $l[0] -eq $newVer -and [long]::TryParse($l[1], [ref]$at) -and [DateTime]::UtcNow -lt (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)).AddSeconds($at).AddHours(24)) { return }
+            }
+        }
 
         $backup = Join-Path $app '_backup'
         if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
