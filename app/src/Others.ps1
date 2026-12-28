@@ -586,11 +586,24 @@ function Join-OtherState($state, $o, [DateTime]$now) {
 # the old one, so then the newest copy stands for all: it alone is ticked, and asked about.
 $script:OtherCopies = @{}   # the copies it stands for; ticked by hand they are asked about too
 function Join-OtherStates($folders, $marks, $others, $local, [DateTime]$now) {
-    $out = @{}; $script:OtherCopies = @{}; $sets = @{}; $none = @{ Kind = 'none'; Text = '' }
+    $out = @{}; $script:OtherCopies = @{}; $sets = @{}; $laid = @{}; $none = @{ Kind = 'none'; Text = '' }
     foreach ($f in $folders) {
         $p = $f.Path; $m = $marks[$p]; if ($null -eq $m) { continue }
         $s = Join-OtherState $local[$p] $others[$p] $now; $out[$p] = @{ Kind = $s.Kind; Text = $s.Text; Twin = $m.Twin }
         if ($local[$p].Kind -eq 'twin' -and $m.Kind -eq 'none') { $sets[$m.Twin] = @($sets[$m.Twin] | Where-Object { $_ }) + $p }
+        # The copy that was ticked for all of them is laid out here by now.
+        if ($local[$p].Kind -in 'done', 'sent' -and $m.TwinCount -gt 0 -and $m.TwinCount -eq $m.Total -and $marks[$m.Twin] -and $marks[$m.Twin].Total -eq $m.Total -and (-not $laid[$m.Twin] -or $m.Newest -gt $marks[$laid[$m.Twin]].Newest)) { $laid[$m.Twin] = $p }
+    }
+    foreach ($root in @($laid.Keys)) {
+        $o = $others[$root]; if ($null -eq $o -or $o.Kind -ne 'full' -or $local[$root].Kind -notin 'none', 'again') { continue }
+        $best = $laid[$root]; $old = @(@($root) + @($sets[$root] | Where-Object { $_ }) | Where-Object { $marks[$_].Newest -le $marks[$best].Newest })
+        foreach ($p in $old) { $out[$p] = @{ Kind = 'twin'; Text = "和「$(Split-Path -Leaf $best)」一样，这台已经排了那份"; Twin = $best }; $script:OtherCopies[$p] = $true }
+        if ($old -notcontains $root) { continue }   # the first one is newer: it stands for the rest, below
+        $rest = @($sets[$root] | Where-Object { $_ -and $old -notcontains $_ } | Sort-Object { $marks[$_].Newest } -Descending); $sets.Remove($root)
+        foreach ($p in $rest) {
+            if ($p -eq $rest[0]) { $out[$p] = @{ Kind = 'othernew'; Text = "这台排过旧的一份「$(Split-Path -Leaf $best)」，这边的图比它新"; Twin = '' } }
+            else { $out[$p].Twin = $rest[0]; $script:OtherCopies[$p] = $true }
+        }
     }
     foreach ($root in @($sets.Keys)) {
         $o = $others[$root]; if ($null -eq $o -or $o.Kind -ne 'full' -or $local[$root].Kind -ne 'none') { continue }

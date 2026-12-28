@@ -103,7 +103,7 @@ Describe '合到这台的标记里' {
     }
 }
 
-# Copies of one order in the list: letter -> @(what the other machines have of it, hours its pictures are newer, pictures).
+# Copies of one order in the list: letter -> @(what the other machines have of it, hours its pictures are newer, pictures, this PC).
 # Returns what became of each: letter:kind, and * for the ones that get a tick by themselves.
 function Copies($set, [string]$dir = 'C:\x', [hashtable]$elsewhere = @{}) {
     $folders = @(); $marks = @{}; $others = @{}; $local = @{}; $first = ''
@@ -112,7 +112,7 @@ function Copies($set, [string]$dir = 'C:\x', [hashtable]$elsewhere = @{}) {
         $folders += [PSCustomObject]@{ Path = $p }; $n = $set[$k][2]; if (-not $n) { $n = 2 }; $isTwin = ($p -ne $first)
         $marks[$p] = [PSCustomObject]@{ Kind = 'none'; Twin = $(if ($isTwin) { $first } else { '' }); TwinCount = $(if ($isTwin) { $n } else { 0 }); Total = $n; Newest = $saved.AddHours($set[$k][1]) }
         if ($set[$k][0]) { $others[$p] = $set[$k][0] }
-        $local[$p] = $(if ($isTwin) { @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $first)」一样" } } else { @{ Kind = 'none'; Text = '' } })
+        $local[$p] = $(if ($set[$k][3]) { @{ Kind = $set[$k][3]; Text = '发送过' } } elseif ($isTwin) { @{ Kind = 'twin'; Text = "重复，和「$(Split-Path -Leaf $first)」一样" } } else { @{ Kind = 'none'; Text = '' } })
     }
     $script:Joined = Join-OtherStates $folders $marks $others $local $saved
     return (@($folders | ForEach-Object { $s = $script:Joined[$_.Path]; "$(Split-Path -Leaf $_.Path):$($s.Kind)$(if (Test-LaidTick 'ok' $s.Kind) { '*' })" }) -join ' ')
@@ -128,7 +128,11 @@ Describe '列表里有几份一样的单' {
         @('旧记录只认得第一份的包', [ordered]@{ a = @($own, -1); b = @($null, 3) }, 'a:twin b:othernew*'),
         @('后一份只是一部分：两个都勾着，开始前问', [ordered]@{ a = @($own, -1, 2); b = @($newer, 3, 1) }, 'a:other* b:othernew*'),
         @('那边没排全：还是第一份代表', [ordered]@{ a = @($part, -1); b = @($part, 3) }, 'a:part* b:twin'),
-        @('那边都没有', [ordered]@{ a = @($null, -1); b = @($null, 3) }, 'a:none* b:twin'))) {
+        @('那边都没有', [ordered]@{ a = @($null, -1); b = @($null, 3) }, 'a:none* b:twin'),
+        @('新的那份这台刚排完：旧的不会自己勾回来', [ordered]@{ a = @($own, -1); b = @($newer, 3, 2, 'sent') }, 'a:twin b:sent'),
+        @('三份，最新的刚排完：两份旧的都不勾', [ordered]@{ a = @($own, -1); b = @($newer, 3); c = @($newer, 5, 2, 'done') }, 'a:twin b:twin c:done'),
+        @('排完以后又来了一份更新的：勾它', [ordered]@{ a = @($own, -1); b = @($newer, 3, 2, 'sent'); c = @($newer, 5) }, 'a:twin b:sent c:othernew*'),
+        @('自己排了旧的一份：新的照样勾', [ordered]@{ a = @($newer, 5); b = @($own, -1, 2, 'sent') }, 'a:othernew* b:sent'))) {
         It "$($c[0])" { Copies $c[1] | Should Be $c[2] }
     }
     It '分不清哪份新：只勾一份，写出来' { Copies ([ordered]@{ a = @($own, 3); b = @($newer, 3) }) | Should Be 'a:twin b:othernew*'; $script:Joined[(Join-Path 'C:\x' 'b')].Text -like '*一样的有 2 份，分不清哪份新，只勾这份' | Should Be $true }
