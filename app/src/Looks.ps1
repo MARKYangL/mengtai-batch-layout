@@ -105,7 +105,7 @@ public static class MtLook {
     static readonly Color Ink = Color.FromArgb(26, 26, 26), Display = Color.FromArgb(27, 27, 27), Unlit = Color.FromArgb(44, 43, 42);
     // What lies under a control, for its corners.
     static Color Ground(Control c) {
-        var b = c as MtButton; if (b != null && !b.Under.IsEmpty) return b.Under;
+        var b = c as MtButton; if (b != null) { Color u = b.Under; if (!u.IsEmpty) return u; }
         var m = c.Parent as MtCard; if (m != null) return m.Bare ? Now.Bg : m.Panel ? Now.Panel : Now.Card;
         return c.Parent == null || c.Parent is Form || c.Parent is MtStrip ? Now.Bg : c.Parent.BackColor;
     }
