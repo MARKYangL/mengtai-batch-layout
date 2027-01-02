@@ -206,8 +206,17 @@ function Save-LayoutSettings {
 # Stops before sending if anything in the settings panel looks different from the first send of this run.
 function Assert-LayoutSettingsUnchanged {
     if (-not $script:SettingsBaseline) { $script:SettingsBaseline = Get-LayoutSettingsImage; return }
-    $now = Get-LayoutSettingsImage
-    $diff = Compare-Bitmap $script:SettingsBaseline $now
+    # A tip (the yellow box with a path) shows up when the mouse is moved over the panel and is no change of the
+    # settings. So look again with the mouse moved away, and stop only when it stays different.
+    for ($look = 1; ; $look++) {
+        $now = Get-LayoutSettingsImage
+        $diff = Compare-Bitmap $script:SettingsBaseline $now
+        if ($diff -le 30 -or $look -ge 8) { break }
+        $now.Dispose()
+        Write-RunLog "设置区有 $diff 个点不一样，可能是提示框挡着，再看一次（$look）"
+        Start-Sleep -Milliseconds 1000
+        Assert-NotStopped
+    }
     if ($diff -gt 30) {
         $dir = Join-Path ([Environment]::GetFolderPath('Desktop')) ('mengtai_settings_changed_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
